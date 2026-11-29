@@ -139,22 +139,31 @@ final class SequenceValidationTests: XCTestCase {
     }
 
     func testFallbackMatchingIgnoresCapsLockForASCIILetters() throws {
+        // Caps Lock on: case comes from Shift alone, whatever the event string says.
         XCTAssertEqual(CapsLockNormalizer.normalize("U", capsLock: true, shift: false), "u")
-        XCTAssertEqual(CapsLockNormalizer.normalize("u", capsLock: true, shift: false), "U")
+        XCTAssertEqual(CapsLockNormalizer.normalize("u", capsLock: true, shift: false), "u")
         XCTAssertEqual(CapsLockNormalizer.normalize("U", capsLock: true, shift: true), "U")
+        XCTAssertEqual(CapsLockNormalizer.normalize("u", capsLock: true, shift: true), "U")
+        // Caps Lock off: unchanged.
         XCTAssertEqual(CapsLockNormalizer.normalize("U", capsLock: false, shift: true), "U")
         XCTAssertEqual(CapsLockNormalizer.normalize("u", capsLock: false, shift: false), "u")
+        // Non-letters and non-ASCII letters: unchanged.
         XCTAssertEqual(CapsLockNormalizer.normalize("1", capsLock: true, shift: false), "1")
         XCTAssertEqual(CapsLockNormalizer.normalize("É", capsLock: true, shift: false), "É")
 
-        // Caps Lock on: the event strings for typing "Unlock" (Shift on the U only).
-        var matcher = SequenceMatcher(sequence: try UnlockSequence("Unlock", typeable: .asciiFallback))
-        let events: [(String, Bool)] = [("U", true), ("N", false), ("L", false), ("O", false), ("C", false), ("K", false)]
-        var matched = false
-        for (text, shift) in events {
-            matched = matcher.consume(CapsLockNormalizer.normalize(text, capsLock: true, shift: shift)) || matched
+        // Typing "Unlock" with Caps Lock on (Shift on the U only), for both possible
+        // Caps+Shift event strings ("U" and "u") and Caps-only strings in either case.
+        for shiftedU in ["U", "u"] {
+            for rest in [["N", "L", "O", "C", "K"], ["n", "l", "o", "c", "k"]] {
+                var matcher = SequenceMatcher(sequence: try UnlockSequence("Unlock", typeable: .asciiFallback))
+                let events: [(String, Bool)] = [(shiftedU, true)] + rest.map { ($0, false) }
+                var matched = false
+                for (text, shift) in events {
+                    matched = matcher.consume(CapsLockNormalizer.normalize(text, capsLock: true, shift: shift)) || matched
+                }
+                XCTAssertTrue(matched, "Caps+Shift event \(shiftedU), rest \(rest)")
+            }
         }
-        XCTAssertTrue(matched)
     }
 
     func testResetKindDistinguishesLayoutChange() {

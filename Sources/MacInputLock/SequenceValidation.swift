@@ -290,15 +290,16 @@ struct SequenceResetPrompt: Equatable, Sendable {
     }
 }
 
-/// No-layout fallback only: the event's own string includes Caps Lock, so undo it for ASCII
-/// letters (Caps Lock on, Shift off → flip case) to keep "Caps Lock is ignored" true.
+/// No-layout fallback only: the event's own string may reflect Caps Lock. When Caps Lock is on,
+/// the case of an ASCII letter comes from Shift alone (Shift → uppercase, otherwise lowercase),
+/// whatever case the event string has, so "Caps Lock is ignored" stays true.
 enum CapsLockNormalizer {
     static func normalize(_ text: String, capsLock: Bool, shift: Bool) -> String {
-        guard capsLock, !shift else { return text }
+        guard capsLock else { return text }
         return String(String.UnicodeScalarView(text.unicodeScalars.map { scalar -> Unicode.Scalar in
             switch scalar.value {
-            case 0x41...0x5A: Unicode.Scalar(scalar.value + 0x20)!
-            case 0x61...0x7A: Unicode.Scalar(scalar.value - 0x20)!
+            case 0x41...0x5A where !shift: Unicode.Scalar(scalar.value + 0x20)!
+            case 0x61...0x7A where shift: Unicode.Scalar(scalar.value - 0x20)!
             default: scalar
             }
         }))
