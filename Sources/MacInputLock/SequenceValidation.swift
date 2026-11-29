@@ -270,7 +270,9 @@ struct SequenceResetPrompt: Equatable, Sendable {
         let described = character.map(SequenceIssue.describe)
         switch kind {
         case .unusable:
-            let reason = described.map { "Your saved sequence contains \($0), which can't be typed while input is locked. " } ?? ""
+            // §4.3: with no offending character (empty field), drop only the "contains {c}" clause.
+            let reason = described.map { "Your saved sequence contains \($0), which can't be typed while input is locked. " }
+                ?? "Your saved sequence can't be typed while input is locked. "
             return "Input was not locked. \(reason)Type a new sequence below, then press Start or Return to save it. Your old sequence stays saved until you do."
         case .layoutChanged:
             let subject = described.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "A character"

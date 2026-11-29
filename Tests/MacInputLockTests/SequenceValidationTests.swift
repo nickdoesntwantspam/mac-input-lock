@@ -112,6 +112,10 @@ final class SequenceValidationTests: XCTestCase {
         XCTAssertEqual(unusable.title, "Choose a new unlock sequence")
         XCTAssertEqual(unusable.message, "Input was not locked. Your saved sequence contains “é”, which can't be typed while input is locked. Type a new sequence below, then press Start or Return to save it. Your old sequence stays saved until you do.")
 
+        let emptyField = SequenceResetPrompt(kind: .unusable, character: nil, layoutName: "U.S.")
+        XCTAssertEqual(emptyField.message, "Input was not locked. Your saved sequence can't be typed while input is locked. Type a new sequence below, then press Start or Return to save it. Your old sequence stays saved until you do.")
+        XCTAssertNil(SequenceIssue.empty.offendingCharacter)
+
         let layoutChanged = SequenceResetPrompt(kind: .layoutChanged, character: "q", layoutName: "Russian")
         XCTAssertEqual(layoutChanged.title, "Switch keyboards or choose a new sequence")
         XCTAssertEqual(layoutChanged.message, "Input was not locked. “q” in your unlock sequence can't be typed on the keyboard you're using now (Russian). Switch back to the keyboard you used when you set it, or type a new sequence below and press Start.")
