@@ -104,21 +104,57 @@ enum SequenceIssue: Error, Equatable, Sendable, LocalizedError {
         case .emoji:
             "Emoji can't be typed while input is locked. Use letters, numbers, or symbols from your keyboard."
         case let .notTypeable(character, layoutName):
-            "“\(SequenceIssue.display(character))” can't be typed with a single key press on your current keyboard (\(layoutName)). Use characters you can type with one key, with or without Shift or Option."
+            "\(SequenceIssue.describe(character)) can't be typed with a single key press on your current keyboard (\(layoutName)). Use characters you can type with one key, with or without Shift or Option."
         }
     }
 
     var errorDescription: String? { message }
 
-    /// Invisible characters are shown as code points so the quotes are never empty-looking.
-    static func display(_ character: Character) -> String {
-        if character == " " { return " " }
-        if SequenceValidator.isHiddenSpace(character) || SequenceValidator.isControl(character) {
-            return character.unicodeScalars
-                .map { String(format: "U+%04X", $0.value) }
-                .joined(separator: " ")
-        }
-        return String(character)
+    /// Plain names for invisible characters, shown before the code point.
+    static let invisibleCharacterNames: [UInt32: String] = [
+        0x0009: "a tab",
+        0x000A: "a line break",
+        0x000D: "a carriage return",
+        0x0020: "a space",
+        0x00A0: "a non-breaking space",
+        0x00AD: "a soft hyphen",
+        0x2002: "an en space",
+        0x2003: "an em space",
+        0x2007: "a figure space",
+        0x2008: "a punctuation space",
+        0x2009: "a thin space",
+        0x200A: "a hair space",
+        0x200B: "a zero-width space",
+        0x200C: "a zero-width non-joiner",
+        0x200D: "a zero-width joiner",
+        0x2028: "a line separator",
+        0x2029: "a paragraph separator",
+        0x202F: "a narrow non-breaking space",
+        0x205F: "a medium mathematical space",
+        0x2060: "a word joiner",
+        0x3000: "an ideographic space",
+        0xFEFF: "a byte order mark",
+    ]
+
+    static func codePoints(_ character: Character) -> String {
+        character.unicodeScalars
+            .map { String(format: "U+%04X", $0.value) }
+            .joined(separator: " ")
+    }
+
+    static func isInvisible(_ character: Character) -> Bool {
+        character == " " || SequenceValidator.isHiddenSpace(character) || SequenceValidator.isControl(character)
+    }
+
+    /// How a character is named in copy: visible characters in curly quotes (“é”); invisible
+    /// ones by plain name then code point, e.g. "a non-breaking space (U+00A0)", or
+    /// "an invisible character (U+E000)" when there is no known name.
+    static func describe(_ character: Character) -> String {
+        guard isInvisible(character) else { return "“\(character)”" }
+        let name = character.unicodeScalars.count == 1
+            ? invisibleCharacterNames[character.unicodeScalars.first!.value]
+            : nil
+        return "\(name ?? "an invisible character") (\(codePoints(character)))"
     }
 }
 
@@ -231,13 +267,14 @@ struct SequenceResetPrompt: Equatable, Sendable {
     }
 
     var message: String {
-        let quoted = character.map { "“\(SequenceIssue.display($0))”" }
+        let described = character.map(SequenceIssue.describe)
         switch kind {
         case .unusable:
-            let reason = quoted.map { "Your saved sequence contains \($0), which can't be typed while input is locked. " } ?? ""
+            let reason = described.map { "Your saved sequence contains \($0), which can't be typed while input is locked. " } ?? ""
             return "Input was not locked. \(reason)Type a new sequence below, then press Start or Return to save it. Your old sequence stays saved until you do."
         case .layoutChanged:
-            return "Input was not locked. \(quoted ?? "A character") in your unlock sequence can't be typed on the keyboard you're using now (\(layoutName)). Switch back to the keyboard you used when you set it, or type a new sequence below and press Start."
+            let subject = described.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "A character"
+            return "Input was not locked. \(subject) in your unlock sequence can't be typed on the keyboard you're using now (\(layoutName)). Switch back to the keyboard you used when you set it, or type a new sequence below and press Start."
         }
     }
 
@@ -250,6 +287,21 @@ struct SequenceResetPrompt: Equatable, Sendable {
               let currentLayoutID,
               storedLayoutID != currentLayoutID else { return .unusable }
         return .layoutChanged
+    }
+}
+
+/// No-layout fallback only: the event's own string includes Caps Lock, so undo it for ASCII
+/// letters (Caps Lock on, Shift off → flip case) to keep "Caps Lock is ignored" true.
+enum CapsLockNormalizer {
+    static func normalize(_ text: String, capsLock: Bool, shift: Bool) -> String {
+        guard capsLock, !shift else { return text }
+        return String(String.UnicodeScalarView(text.unicodeScalars.map { scalar -> Unicode.Scalar in
+            switch scalar.value {
+            case 0x41...0x5A: Unicode.Scalar(scalar.value + 0x20)!
+            case 0x61...0x7A: Unicode.Scalar(scalar.value - 0x20)!
+            default: scalar
+            }
+        }))
     }
 }
 

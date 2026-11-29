@@ -117,6 +117,46 @@ final class SequenceValidationTests: XCTestCase {
         XCTAssertEqual(layoutChanged.message, "Input was not locked. “q” in your unlock sequence can't be typed on the keyboard you're using now (Russian). Switch back to the keyboard you used when you set it, or type a new sequence below and press Start.")
     }
 
+    func testResetPromptNamesInvisibleCharacters() {
+        let nbsp = SequenceResetPrompt(kind: .unusable, character: "\u{00A0}", layoutName: "U.S.")
+        XCTAssertEqual(nbsp.message, "Input was not locked. Your saved sequence contains a non-breaking space (U+00A0), which can't be typed while input is locked. Type a new sequence below, then press Start or Return to save it. Your old sequence stays saved until you do.")
+        XCTAssertEqual(SequenceIssue.describe("\u{202F}"), "a narrow non-breaking space (U+202F)")
+        XCTAssertEqual(SequenceIssue.describe("\u{200B}"), "a zero-width space (U+200B)")
+        XCTAssertEqual(SequenceIssue.describe("\u{200C}"), "a zero-width non-joiner (U+200C)")
+        XCTAssertEqual(SequenceIssue.describe("\u{200D}"), "a zero-width joiner (U+200D)")
+        XCTAssertEqual(SequenceIssue.describe("\u{FEFF}"), "a byte order mark (U+FEFF)")
+        XCTAssertEqual(SequenceIssue.describe("\t"), "a tab (U+0009)")
+        XCTAssertEqual(SequenceIssue.describe("\u{2002}"), "an en space (U+2002)")
+        XCTAssertEqual(SequenceIssue.describe("\u{2003}"), "an em space (U+2003)")
+        XCTAssertEqual(SequenceIssue.describe("\u{2009}"), "a thin space (U+2009)")
+        XCTAssertEqual(SequenceIssue.describe("\u{3000}"), "an ideographic space (U+3000)")
+        XCTAssertEqual(SequenceIssue.describe(" "), "a space (U+0020)")
+        XCTAssertEqual(SequenceIssue.describe("\u{2064}"), "an invisible character (U+2064)")
+        XCTAssertEqual(SequenceIssue.describe("é"), "“é”")
+
+        let layoutChanged = SequenceResetPrompt(kind: .layoutChanged, character: "\u{00A0}", layoutName: "Russian")
+        XCTAssertTrue(layoutChanged.message.hasPrefix("Input was not locked. A non-breaking space (U+00A0) in your unlock sequence"))
+    }
+
+    func testFallbackMatchingIgnoresCapsLockForASCIILetters() throws {
+        XCTAssertEqual(CapsLockNormalizer.normalize("U", capsLock: true, shift: false), "u")
+        XCTAssertEqual(CapsLockNormalizer.normalize("u", capsLock: true, shift: false), "U")
+        XCTAssertEqual(CapsLockNormalizer.normalize("U", capsLock: true, shift: true), "U")
+        XCTAssertEqual(CapsLockNormalizer.normalize("U", capsLock: false, shift: true), "U")
+        XCTAssertEqual(CapsLockNormalizer.normalize("u", capsLock: false, shift: false), "u")
+        XCTAssertEqual(CapsLockNormalizer.normalize("1", capsLock: true, shift: false), "1")
+        XCTAssertEqual(CapsLockNormalizer.normalize("É", capsLock: true, shift: false), "É")
+
+        // Caps Lock on: the event strings for typing "Unlock" (Shift on the U only).
+        var matcher = SequenceMatcher(sequence: try UnlockSequence("Unlock", typeable: .asciiFallback))
+        let events: [(String, Bool)] = [("U", true), ("N", false), ("L", false), ("O", false), ("C", false), ("K", false)]
+        var matched = false
+        for (text, shift) in events {
+            matched = matcher.consume(CapsLockNormalizer.normalize(text, capsLock: true, shift: shift)) || matched
+        }
+        XCTAssertTrue(matched)
+    }
+
     func testResetKindDistinguishesLayoutChange() {
         let notTypeable = SequenceIssue.notTypeable("q", layoutName: "Russian")
         XCTAssertEqual(SequenceResetPrompt.kind(for: notTypeable, storedLayoutID: nil, currentLayoutID: "ru"), .unusable)

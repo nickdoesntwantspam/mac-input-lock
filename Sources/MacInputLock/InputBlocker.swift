@@ -186,7 +186,11 @@ final class InputBlocker: @unchecked Sendable {
         var length = 0
         var buffer = [UniChar](repeating: 0, count: 16)
         event.keyboardGetUnicodeString(maxStringLength: buffer.count, actualStringLength: &length, unicodeString: &buffer)
-        return String(utf16CodeUnits: buffer, count: length)
+        return CapsLockNormalizer.normalize(
+            String(utf16CodeUnits: buffer, count: length),
+            capsLock: event.flags.contains(.maskAlphaShift),
+            shift: event.flags.contains(.maskShift)
+        )
     }
 
     deinit {
