@@ -28,6 +28,10 @@ jobs:
       - name: Check Debug hook is absent from Release binary
         run: |
           binary="dist/Mac Input Lock.app/Contents/MacOS/MacInputLock"
+          if ! test -s "$binary"; then
+            echo "::error::Release binary missing or empty: $binary"
+            exit 1
+          fi
           if strings "$binary" | grep -q MIL_DEBUG_BLOCK_MAIN_AFTER_LOCK_SECONDS; then
             echo "::error::Debug hook string found in Release binary"
             exit 1
