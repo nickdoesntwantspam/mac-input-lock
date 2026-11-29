@@ -37,12 +37,18 @@ enum InputFeedback: Equatable {
 }
 
 enum InputFeedbackPolicy {
-    static func feedback(from oldState: AppModel.State, to newState: AppModel.State) -> InputFeedback? {
+    /// - Parameter suppressRestored: true when main handled the tap-thread release more than
+    ///   2 s late (D7); the icon still updates but no "Input restored" HUD is shown.
+    static func feedback(
+        from oldState: AppModel.State,
+        to newState: AppModel.State,
+        suppressRestored: Bool = false
+    ) -> InputFeedback? {
         switch (oldState, newState) {
         case (_, .locked) where oldState != .locked:
             .locked
         case (.locked, .restored):
-            .restored
+            suppressRestored ? nil : .restored
         default:
             nil
         }

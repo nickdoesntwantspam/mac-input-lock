@@ -75,6 +75,9 @@ private final class StatusBarController: NSObject {
             button.action = #selector(togglePopover)
             button.sendAction(on: [.leftMouseUp])
         }
+        model.onSequenceNeedsReset = { [weak self] prompt in
+            self?.showControlWindow(reason: .sequenceNeedsReset(prompt))
+        }
         observeDisplayChanges()
         observeState()
     }
@@ -298,7 +301,11 @@ private final class StatusBarController: NSObject {
             updateStatusItem(for: state)
             updater.stateDidChange(to: state)
             if let lastObservedState,
-               let feedback = InputFeedbackPolicy.feedback(from: lastObservedState, to: state) {
+               let feedback = InputFeedbackPolicy.feedback(
+                   from: lastObservedState,
+                   to: state,
+                   suppressRestored: model.restoredFeedbackSuppressed
+               ) {
                 InputFeedbackHUDController.shared.show(feedback)
             }
             lastObservedState = state
@@ -397,20 +404,57 @@ private struct ControlWindowView: View {
     @Bindable var preferences: AppPreferences
     let updater: AppUpdater
     let dismiss: () -> Void
+    @State private var saveCountWhenOpened: Int
+
+    init(
+        reason: ControlWindowReason,
+        model: AppModel,
+        preferences: AppPreferences,
+        updater: AppUpdater,
+        dismiss: @escaping () -> Void
+    ) {
+        self.reason = reason
+        self.model = model
+        self.preferences = preferences
+        self.updater = updater
+        self.dismiss = dismiss
+        _saveCountWhenOpened = State(initialValue: model.sequenceSaveCount)
+    }
+
+    /// After a save from the reset prompt, the header says so for the life of the window.
+    private var savedFromResetPrompt: Bool {
+        reason.isSequenceReset && model.sequenceSaveCount > saveCountWhenOpened
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
-                Label(reason.title, systemImage: reason.systemImage)
-                    .font(.headline)
-                Text(reason.message)
+                Label {
+                    Text(savedFromResetPrompt ? ControlWindowReason.sequenceSavedTitle : reason.title)
+                } icon: {
+                    Image(systemName: savedFromResetPrompt ? "lock.open" : reason.systemImage)
+                        .foregroundStyle(reason.isSequenceReset && !savedFromResetPrompt ? Color.orange : Color.primary)
+                }
+                .font(.headline)
+                Text(savedFromResetPrompt ? ControlWindowReason.sequenceSavedMessage : reason.message)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding([.top, .horizontal], 16)
 
-            LockMenu(model: model, preferences: preferences, updater: updater, dismiss: dismiss)
+            LockMenu(
+                model: model,
+                preferences: preferences,
+                updater: updater,
+                focusesSequenceOnAppear: reason.isSequenceReset,
+                dismiss: dismiss
+            )
+
+            Divider()
+
+            RecoveryHelpSection()
 
             Divider()
 
@@ -431,6 +475,7 @@ private struct LockMenu: View {
     @Bindable var model: AppModel
     @Bindable var preferences: AppPreferences
     let updater: AppUpdater
+    var focusesSequenceOnAppear = false
     let dismiss: () -> Void
     @FocusState private var sequenceFocused: Bool
     @State private var lockedPresentationOpacity = 1.0
@@ -471,6 +516,17 @@ private struct LockMenu: View {
         }
         .frame(width: 400)
         .opacity(lockedPresentationOpacity)
+        .onAppear {
+            guard focusesSequenceOnAppear else { return }
+            // §4.3: focus the field with its text selected, so typing replaces it
+            // but nothing changes until the user saves.
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(150))
+                sequenceFocused = true
+                try? await Task.sleep(for: .milliseconds(50))
+                NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+            }
+        }
         .onChange(of: model.state) { _, newState in
             if newState == .locked {
                 beginLockedWindowDismissal()
@@ -525,7 +581,7 @@ private struct LockMenu: View {
                 .opacity(model.validationMessage == nil ? 1 : 0.48)
             }
 
-            Text("Case-sensitive · \(model.sequenceText.count) characters")
+            Text(verbatim: model.helperText)
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
 
@@ -545,10 +601,16 @@ private struct LockMenu: View {
             }
             .padding(.top, 2)
 
+            // One message at a time: the first error, otherwise the short-sequence warning.
             if let reason = model.validationMessage {
                 Label(reason, systemImage: "exclamationmark.circle.fill")
                     .font(.caption)
                     .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let warning = model.validationWarning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -558,10 +620,12 @@ private struct LockMenu: View {
                         .font(.caption)
                         .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
-                    Button("Open Accessibility Settings") {
-                        openAccessibilitySettings()
+                    if model.errorOffersAccessibilitySettings {
+                        Button("Open Accessibility Settings") {
+                            openAccessibilitySettings()
+                        }
+                        .font(.caption)
                     }
-                    .font(.caption)
                 }
             }
         }
@@ -638,7 +702,7 @@ private struct LockMenu: View {
             .frame(maxWidth: .infinity)
 
         case .locked:
-            Text("Type “\(model.sequenceText)” or press \(InstantLockShortcut.symbol) to unlock. Every other keyboard, mouse, and trackpad action is blocked until then.")
+            Text(verbatim: "Type “\(model.sequenceText)” or press \(InstantLockShortcut.symbol) to unlock. Caps Lock doesn't matter. Every other keyboard, mouse, and trackpad action is blocked until then.")
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
 

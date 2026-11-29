@@ -26,6 +26,8 @@ enum WindowPlacement {
 enum ControlWindowReason: Equatable {
     case reopened
     case hiddenStatusItem
+    /// ⌃⌥⌘D or Start with a sequence that can't be typed while locked (§4.3, §4.5).
+    case sequenceNeedsReset(SequenceResetPrompt)
 
     var title: String {
         switch self {
@@ -33,6 +35,8 @@ enum ControlWindowReason: Equatable {
             "Mac Input Lock"
         case .hiddenStatusItem:
             "The padlock is hidden"
+        case let .sequenceNeedsReset(prompt):
+            prompt.title
         }
     }
 
@@ -42,6 +46,8 @@ enum ControlWindowReason: Equatable {
             "Use these controls whenever the menu-bar padlock is unavailable."
         case .hiddenStatusItem:
             "Your menu bar is too full for macOS to display the padlock. You can use Mac Input Lock here. Remove or rearrange other menu-bar items to make the padlock visible."
+        case let .sequenceNeedsReset(prompt):
+            prompt.message
         }
     }
 
@@ -51,10 +57,22 @@ enum ControlWindowReason: Equatable {
             "lock.open"
         case .hiddenStatusItem:
             "menubar.rectangle"
+        case .sequenceNeedsReset:
+            SequenceResetPrompt.systemImage
         }
     }
 
-    var dismissButtonTitle: String { "Close" }
+    var isSequenceReset: Bool {
+        if case .sequenceNeedsReset = self { true } else { false }
+    }
+
+    var dismissButtonTitle: String {
+        isSequenceReset ? "Not Now" : "Close"
+    }
+
+    /// Header shown after the user saves a new sequence from the reset prompt.
+    static let sequenceSavedTitle = "Mac Input Lock"
+    static let sequenceSavedMessage = "New unlock sequence saved."
 }
 
 enum AppPresentationAction: Equatable {
