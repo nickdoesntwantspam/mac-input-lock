@@ -28,17 +28,22 @@ A forced reboot is the last-resort recovery path during manual testing.
 
 ## Distribution rule
 
-The polished installer DMG remains part of the paid convenience product and must never be attached to a public GitHub Release. Public releases intentionally contain the signed update ZIP, its checksum, and the signed Sparkle appcast so every build can update safely. Do not publish a `.pkg` or an unpackaged `.app`.
+The public repository and every public GitHub Release must remain source-only, with one required exception: attach the signed Sparkle `appcast.xml` to every tagged release. Never attach or commit a built `.app`, `.dmg`, `.pkg`, update ZIP, or binary checksum. GitHub's automatically generated source archives are expected.
+
+Installed 1.3.x apps have `SUFeedURL` baked to `https://github.com/nickdoesntwantspam/mac-input-lock/releases/latest/download/appcast.xml`. Deleting `appcast.xml` or publishing a newer tag without one would stop in-app updates. Do not make the repository private. Do not point a signed appcast enclosure at a GitHub Release asset.
+
+Update ZIPs are hosted at `https://macinputlock.com/updates/` (override with `UPDATE_DOWNLOAD_URL_PREFIX` when generating an appcast). The polished ready-to-install build remains part of the paid convenience product and is delivered only through the Stripe-gated website flow. Do not publish a `.pkg` or an unpackaged `.app`.
 
 A user-visible feature is not released until all of the following are true:
 
 1. The feature and its tests are merged and tagged.
-2. The release workflow produces and validates the signed, notarized DMG, public update ZIP, checksum, and signed appcast.
-3. That exact DMG is encrypted and installed in the private website repository, the protected download version is updated, and the matching Sites decryption secret is deployed.
-4. The Stripe-gated purchase and download flow is verified before public documentation describes the feature as available.
-5. The corresponding GitHub Release contains only the expected update ZIP, its checksum, and `appcast.xml`; the installer DMG remains private.
+2. The release workflow produces and validates the signed, notarized official build, the update ZIP and checksum (retained as a short-lived private Actions artifact), and the signed appcast.
+3. That exact official build is encrypted and installed in the private website repository, the protected download version is updated, and the matching download-decryption secret is deployed.
+4. The update ZIP for that version is published at `https://macinputlock.com/updates/` and matches the appcast enclosure length and checksum before the release is announced.
+5. The Stripe-gated purchase and download flow is verified before public documentation describes the feature as available.
+6. The corresponding GitHub Release contains only `appcast.xml` (plus GitHub's source archives); it has no ZIP, checksum, or DMG.
 
-This rule applies to every feature release, including small fixes. The paid product is convenience: source and update payloads remain freely available, while the polished ready-to-install DMG is delivered after payment.
+This rule applies to every feature release, including small fixes. The paid product is convenience: source remains freely available, while the maintained ready-to-install build is delivered after payment.
 
 ## Maintainer release setup
 
@@ -60,8 +65,10 @@ To release:
 
 1. Confirm CI passes on `main`.
 2. Tag the release commit, for example `git tag v1.0.0`.
-3. Push the tag. GitHub Actions builds and validates the notarized DMG, retains it as a short-lived private maintainer artifact, and publishes the signed update ZIP, checksum, and appcast.
-4. Download the validated artifact and publish the DMG and checksum through the private website repository.
-5. Update the website's version, file size, checksum, and download copy, then verify the Stripe purchase and fulfillment flow before announcing the release.
+3. Push the tag. GitHub Actions builds and validates the notarized official build, retains the DMG, update ZIP, checksums, and appcast as a short-lived private maintainer artifact, and publishes a GitHub Release that contains only the signed `appcast.xml`.
+4. Download the validated artifact. Publish the official build through the private website repository, and host the update ZIP at `https://macinputlock.com/updates/` so it matches the appcast enclosure.
+5. Update the website's version, file size, checksum, and download copy, then verify the Stripe purchase and fulfillment flow and an in-app Check Now before announcing the release.
+
+Never print `SPARKLE_PRIVATE_KEY`. Re-sign an appcast only in CI.
 
 Never rotate the Sparkle key casually. Existing installations trust the public key embedded in the app; follow Sparkle's documented key-rotation process if the signing key is lost or compromised.
