@@ -53,6 +53,9 @@ jobs:
           path: |
             dist/Mac-Input-Lock-*.dmg
             dist/Mac-Input-Lock-*.dmg.sha256
+            dist/Mac-Input-Lock-*.zip
+            dist/Mac-Input-Lock-*.zip.sha256
+            dist/appcast.xml
           if-no-files-found: error
           retention-days: 1
 
@@ -60,9 +63,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Public GitHub releases are source-only plus the signed Sparkle
+          # appcast. Installed 1.3.x apps have SUFeedURL baked to
+          # https://github.com/nickdoesntwantspam/mac-input-lock/releases/latest/download/appcast.xml
+          # so every tagged release MUST attach appcast.xml. Never attach the
+          # update ZIP, its checksum, or the installer DMG.
           gh release create "$GITHUB_REF_NAME" \
-            "dist/Mac-Input-Lock-${GITHUB_REF_NAME#v}.zip" \
-            "dist/Mac-Input-Lock-${GITHUB_REF_NAME#v}.zip.sha256" \
             "dist/appcast.xml" \
             --verify-tag \
             --generate-notes \

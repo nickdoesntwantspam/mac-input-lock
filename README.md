@@ -61,7 +61,7 @@ Accessibility permission is required because ordinary macOS applications cannot 
 
 The complete permission-sensitive implementation is in [`InputBlocker.swift`](Sources/MacInputLock/InputBlocker.swift). The app requests no camera, microphone, Screen Recording, file, or notification permission.
 
-Update checks use [Sparkle](https://sparkle-project.org/) to request a public, signed update feed from GitHub. Sparkle's optional system profiling is disabled. Mac Input Lock sends no input, unlock sequence, identifier, account information, or usage data. As with any ordinary web request, GitHub receives standard connection metadata such as an IP address and user agent. Update archives and the feed are cryptographically signed, and an update is verified before extraction.
+Update checks use [Sparkle](https://sparkle-project.org/) to request a public, signed update feed from GitHub. Shipped 1.3.x builds look up `appcast.xml` on the latest GitHub Release; the update archive itself is hosted at [macinputlock.com/updates/](https://macinputlock.com/updates/). Sparkle's optional system profiling is disabled. Mac Input Lock sends no input, unlock sequence, identifier, account information, or usage data. As with any ordinary web request, GitHub and the update host receive standard connection metadata such as an IP address and user agent. Update archives and the feed are cryptographically signed, and an update is verified before extraction.
 
 ## Safety and limitations
 
@@ -88,9 +88,9 @@ Set `UNIVERSAL=1` to build both Apple Silicon and Intel slices. Release versions
 
 ## Release process
 
-Tagged releases are built, tested, signed with Hardened Runtime, notarized, stapled, and packaged as a DMG by GitHub Actions. Maintainers must configure the signing, notarization, and update-signing secrets documented in [CONTRIBUTING.md](CONTRIBUTING.md).
+Tagged releases are built, tested, signed with Hardened Runtime, notarized, stapled, and packaged as a signed ZIP by GitHub Actions. A notarized DMG is retained only as a short-lived private maintainer artifact. Maintainers must configure the signing, notarization, and update-signing secrets documented in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-GitHub Releases contain source archives plus the public, EdDSA-signed ZIP and appcast required for in-app updates. [macinputlock.com](https://macinputlock.com/#get-the-app) delivers that same signed and notarized ZIP to buyers, re-encrypted for the website's paid download. Every feature release must update and verify that protected fulfillment artifact before the feature is announced.
+GitHub Releases are source-only except for the signed Sparkle `appcast.xml` that already-installed 1.3.x apps fetch from the latest release. They must never contain a prebuilt app, DMG, update ZIP, or checksum. Update ZIPs are hosted at [macinputlock.com/updates/](https://macinputlock.com/updates/). [macinputlock.com](https://macinputlock.com/#get-the-app) delivers that same signed and notarized ZIP to buyers, re-encrypted for the website's paid download. The workflow retains a short-lived private copy for the maintainer to publish there. Every feature release must update and verify that protected fulfillment artifact, and the matching update ZIP URL, before the feature is announced.
 
 Sparkle and its bundled third-party components retain their original license notices inside every application bundle.
 
