@@ -21,7 +21,11 @@ Mac Input Lock is a focused, open-source menu-bar utility for toddlers, pets, ke
 
 ### Official ready-to-install build
 
-Purchase the official signed and notarized build for a one-time $9 payment at [macinputlock.com](https://macinputlock.com/#get-the-app). Open the DMG and drag **Mac Input Lock** to Applications.
+Purchase the official signed and notarized build for a one-time $9 payment at [macinputlock.com](https://macinputlock.com/#get-the-app). After purchase, download the ZIP and install it:
+
+1. Open the downloaded ZIP to unpack Mac Input Lock. Safari may unpack it for you automatically.
+2. Drag **Mac Input Lock** to your Applications folder before you open it.
+3. Open Mac Input Lock from Applications. If macOS asks whether to open an app downloaded from the internet, choose Open. Then grant Accessibility permission when prompted.
 
 The purchase supports Apple signing, notarization, compatibility testing, and continued maintenance. It includes household use and in-app updates to future official builds, with no account, activation, or subscription.
 
@@ -84,9 +88,9 @@ Set `UNIVERSAL=1` to build both Apple Silicon and Intel slices. Release versions
 
 ## Release process
 
-Tagged releases are built, tested, signed with Hardened Runtime, notarized, stapled, and packaged as a DMG by GitHub Actions. Maintainers must configure the signing, notarization, and update-signing secrets documented in [CONTRIBUTING.md](CONTRIBUTING.md).
+Tagged releases are built, tested, signed with Hardened Runtime, notarized, stapled, and packaged as a signed ZIP by GitHub Actions. A notarized DMG is retained only as a short-lived private maintainer artifact. Maintainers must configure the signing, notarization, and update-signing secrets documented in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-GitHub Releases are source-only except for the signed Sparkle `appcast.xml` that already-installed 1.3.x apps fetch from the latest release. They must never contain a prebuilt app, DMG, update ZIP, or checksum. Update ZIPs are hosted at [macinputlock.com/updates/](https://macinputlock.com/updates/). The official ready-to-install build is distributed exclusively through [macinputlock.com](https://macinputlock.com/#get-the-app); the workflow retains a short-lived private copy for the maintainer to publish there. Every feature release must update and verify that protected fulfillment artifact, and the matching update ZIP URL, before the feature is announced.
+GitHub Releases are source-only except for the signed Sparkle `appcast.xml` that already-installed 1.3.x apps fetch from the latest release. They must never contain a prebuilt app, DMG, update ZIP, or checksum. Update ZIPs are hosted at [macinputlock.com/updates/](https://macinputlock.com/updates/). [macinputlock.com](https://macinputlock.com/#get-the-app) delivers that same signed and notarized ZIP to buyers, re-encrypted for the website's paid download. The workflow retains a short-lived private copy for the maintainer to publish there. Every feature release must update and verify that protected fulfillment artifact, and the matching update ZIP URL, before the feature is announced.
 
 Sparkle and its bundled third-party components retain their original license notices inside every application bundle.
 
