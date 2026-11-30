@@ -17,6 +17,7 @@ jobs:
         run: |
           swift test
           ./Tests/Scripts/verify-update-metadata-tests.sh
+          ./Tests/Scripts/resign-appcast-tests.sh
       - name: Build app
         env:
           SIGNING_IDENTITY: "-"

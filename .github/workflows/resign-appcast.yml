@@ -22,36 +22,24 @@ jobs:
   resign:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Resolve Sparkle tools
         run: swift package resolve
 
-      - name: Download the existing tagged ZIP (still public at step 3)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/update"
-          gh release download "v${{ inputs.version }}" \
-            --repo "${{ github.repository }}" \
-            --pattern "Mac-Input-Lock-${{ inputs.version }}.zip" \
-            --dir "$RUNNER_TEMP/update"
-
       - name: Generate and verify the new appcast
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          # Pass inputs via env only. Never interpolate ${{ inputs.* }} into run:.
           VERSION: ${{ inputs.version }}
           UPDATE_DOWNLOAD_URL_PREFIX: ${{ inputs.download_url_prefix }}
         run: |
           chmod +x ./Scripts/resign-appcast.sh
-          VERSION="$VERSION" \
-            UPDATE_DOWNLOAD_URL_PREFIX="$UPDATE_DOWNLOAD_URL_PREFIX" \
-            ZIP="$RUNNER_TEMP/update/Mac-Input-Lock-${VERSION}.zip" \
-            ./Scripts/resign-appcast.sh
+          ./Scripts/resign-appcast.sh
           # Do not print SPARKLE_PRIVATE_KEY or any signature-key material.
           grep 'enclosure' dist/appcast.xml
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: resigned-appcast-${{ inputs.version }}
           path: dist/appcast.xml
