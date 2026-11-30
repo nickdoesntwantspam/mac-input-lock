@@ -118,6 +118,29 @@ verify_zip_file() {
     fi
 }
 
+
+verify_appcast_enclosure() {
+    appcast_path=$1
+    prefix=$2
+    archive_name=$3
+    test -f "$appcast_path" || { echo "Missing appcast: $appcast_path" >&2; exit 1; }
+    enclosure_url=$(sed -n 's/.*<enclosure url="\([^"]*\)".*/\1/p' "$appcast_path")
+    expected="${prefix}${archive_name}"
+    # Exact enclosure URL only. The allowlist already ran on the prefix; this
+    # asserts the signed file did not pick another host or path.
+    if [ "$enclosure_url" != "$expected" ]; then
+        echo "Enclosure URL must be exactly $expected" >&2
+        echo "  got: ${enclosure_url:-<missing>}" >&2
+        exit 1
+    fi
+    grep -q "sparkle:edSignature=" "$appcast_path"
+    grep -q "sparkle-signatures:" "$appcast_path"
+    if ! grep -q "length=\"2965895\"" "$appcast_path" && [ "$archive_name" = "Mac-Input-Lock-1.3.2.zip" ]; then
+        echo "Appcast length for $archive_name must be 2965895." >&2
+        exit 1
+    fi
+}
+
 if [ "${1:-}" = "--validate-inputs" ]; then
     validate_inputs
     exit 0
@@ -131,6 +154,16 @@ if [ "${1:-}" = "--verify-zip" ]; then
         exit 1
     fi
     verify_zip_file
+    exit 0
+fi
+
+if [ "${1:-}" = "--check-appcast" ]; then
+    validate_inputs
+    version=$VERSION
+    prefix=$(normalize_prefix "${UPDATE_DOWNLOAD_URL_PREFIX:-$PROD_PREFIX}")
+    archive_name="Mac-Input-Lock-$version.zip"
+    appcast_path=${APPCAST:?Set APPCAST to the appcast.xml to check}
+    verify_appcast_enclosure "$appcast_path" "$prefix" "$archive_name"
     exit 0
 fi
 
@@ -172,13 +205,7 @@ ZIP="$update_dir/$archive_name" verify_zip_file
         .
 )
 
-grep -q "sparkle:edSignature=" "$update_dir/appcast.xml"
-grep -q "sparkle-signatures:" "$update_dir/appcast.xml"
-grep -q "${prefix}${archive_name}" "$update_dir/appcast.xml"
-if grep -q "github.com/nickdoesntwantspam/mac-input-lock/releases/download/" "$update_dir/appcast.xml"; then
-    echo "Refusing to emit an appcast that still points at a GitHub ZIP." >&2
-    exit 1
-fi
+verify_appcast_enclosure "$update_dir/appcast.xml" "$prefix" "$archive_name"
 
 archive_signature=$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' "$update_dir/appcast.xml")
 test -n "$archive_signature"

@@ -128,6 +128,40 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 printf 'not-the-official-zip\n' > "$tmp/bad.zip"
 
+
+# Post-sign enclosure must be the exact allowlisted URL (QA nit follow-up)
+good_appcast="$tmp/good-appcast.xml"
+cat > "$good_appcast" <<'APPCAST'
+<?xml version="1.0" standalone="yes"?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <item>
+      <enclosure url="https://macinputlock.com/updates/Mac-Input-Lock-1.3.2.zip" length="2965895" type="application/octet-stream" sparkle:edSignature="test"></enclosure>
+    </item>
+  </channel>
+</rss><!-- sparkle-signatures:
+edSignature: test
+length: 1
+-->
+APPCAST
+
+expect_ok "exact prod enclosure URL" \
+    env VERSION=1.3.2 UPDATE_DOWNLOAD_URL_PREFIX=https://macinputlock.com/updates/ APPCAST="$good_appcast" \
+    "$script" --check-appcast
+
+github_appcast="$tmp/github-appcast.xml"
+sed 's#https://macinputlock.com/updates/Mac-Input-Lock-1.3.2.zip#https://github.com/nickdoesntwantspam/mac-input-lock/releases/download/v1.3.2/Mac-Input-Lock-1.3.2.zip#' "$good_appcast" > "$github_appcast"
+expect_fail "github enclosure URL" \
+    env VERSION=1.3.2 UPDATE_DOWNLOAD_URL_PREFIX=https://macinputlock.com/updates/ APPCAST="$github_appcast" \
+    "$script" --check-appcast
+
+lookalike_appcast="$tmp/lookalike-appcast.xml"
+sed 's#https://macinputlock.com/updates/Mac-Input-Lock-1.3.2.zip#https://macinputlock.com.evil.example/updates/Mac-Input-Lock-1.3.2.zip#' "$good_appcast" > "$lookalike_appcast"
+expect_fail "lookalike enclosure host" \
+    env VERSION=1.3.2 UPDATE_DOWNLOAD_URL_PREFIX=https://macinputlock.com/updates/ APPCAST="$lookalike_appcast" \
+    "$script" --check-appcast
+
+
 expect_fail "wrong zip length and hash" \
     env VERSION=1.3.2 ZIP="$tmp/bad.zip" \
     "$script" --verify-zip
