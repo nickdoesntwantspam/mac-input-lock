@@ -148,7 +148,8 @@ enum SequenceIssue: Error, Equatable, Sendable, LocalizedError {
 
     /// How a character is named in copy: visible characters in curly quotes (“é”); invisible
     /// ones by plain name then code point, e.g. "a non-breaking space (U+00A0)", or
-    /// "an invisible character (U+E000)" when there is no known name.
+    /// "an invisible character (U+2064)" when there is no known name. Private-use
+    /// characters such as U+E000 are not invisible under isInvisible, so they are quoted.
     static func describe(_ character: Character) -> String {
         guard isInvisible(character) else { return "“\(character)”" }
         let name = character.unicodeScalars.count == 1

@@ -142,6 +142,22 @@ final class SequenceValidationTests: XCTestCase {
         XCTAssertTrue(layoutChanged.message.hasPrefix("Input was not locked. A non-breaking space (U+00A0) in your unlock sequence"))
     }
 
+    /// V6 `.notTypeable` would lowercase-name an invisible character, but V3/V4 run first.
+    /// U+00A0 and unnamed format characters are `.hiddenSpace`. U+E000 is not invisible,
+    /// so it can reach V6, quoted, and capitalization would be a no-op.
+    func testPlainNamedInvisiblesAreCaughtBeforeNotTypeable() {
+        XCTAssertEqual(issue("un\u{00A0}lock"), .hiddenSpace("\u{00A0}"))
+        XCTAssertEqual(issue("un\u{2064}lock"), .hiddenSpace("\u{2064}"))
+        XCTAssertEqual(issue("un\u{0007}lock"), .controlCharacter("\u{0007}"))
+
+        XCTAssertEqual(issue("un\u{E000}lock"), .notTypeable("\u{E000}", layoutName: "U.S."))
+        XCTAssertEqual(SequenceIssue.describe("\u{E000}"), "“\u{E000}”")
+        XCTAssertEqual(
+            issue("un\u{E000}lock")?.message,
+            "“\u{E000}” can't be typed with a single key press on your current keyboard (U.S.). Use characters you can type with one key, with or without Shift or Option."
+        )
+    }
+
     func testFallbackMatchingIgnoresCapsLockForASCIILetters() throws {
         // Caps Lock on: case comes from Shift alone, whatever the event string says.
         XCTAssertEqual(CapsLockNormalizer.normalize("U", capsLock: true, shift: false), "u")
