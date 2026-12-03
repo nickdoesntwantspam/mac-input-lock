@@ -23,9 +23,8 @@ Mac Input Lock is a focused, open-source menu-bar utility for toddlers, pets, ke
 
 Purchase the official signed and notarized build for a one-time $9 payment at [macinputlock.com](https://macinputlock.com/#get-the-app). After purchase, download the ZIP and install it:
 
-1. Open the downloaded ZIP to unpack Mac Input Lock. Safari may unpack it for you automatically.
-2. Drag **Mac Input Lock** to your Applications folder before you open it.
-3. Open Mac Input Lock from Applications. If macOS asks whether to open an app downloaded from the internet, choose Open. Then grant Accessibility permission when prompted.
+1. Double-click the ZIP in your Downloads folder to unzip it, then drag **Mac Input Lock** to Applications.
+2. Open Mac Input Lock from Applications. The first time you open Mac Input Lock, macOS may ask if you’re sure you want to open it. Click Open. Then grant Accessibility permission when prompted.
 
 The purchase supports Apple signing, notarization, compatibility testing, and continued maintenance. It includes household use and in-app updates to future official builds, with no account, activation, or subscription.
 
