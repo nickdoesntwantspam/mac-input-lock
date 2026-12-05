@@ -481,6 +481,31 @@ final class S2RetestRegressionTests: XCTestCase {
         XCTAssertNil(model.keepAwakeReleaseReason)
     }
 
+    func testOnBatteryWithNoInternalBatteryDoesNotRelease() {
+        // A UPS (or any source with no internal-battery percent) reports onBattery
+        // with a nil percent. The fail-safe leaves the assertion held.
+        let model = makeModel()
+        model.state = .locked
+        power.change(to: PowerSourceState(onBattery: true, batteryPercent: nil))
+        XCTAssertTrue(assertion.isHeld)
+        XCTAssertNil(model.keepAwakeReleaseReason)
+        XCTAssertFalse(KeepAwakePolicy.standard.shouldRelease(for: PowerSourceState(onBattery: true, batteryPercent: nil)))
+    }
+
+    func testUnreadableBatteryPercentDoesNotRelease() {
+        XCTAssertNil(IOPowerSourceMonitor.batteryPercent(current: 50, maximum: 0))
+        XCTAssertNil(IOPowerSourceMonitor.batteryPercent(current: 50, maximum: -1))
+        XCTAssertFalse(KeepAwakePolicy.standard.shouldRelease(for: PowerSourceState(onBattery: true, batteryPercent: nil)))
+    }
+
+    func testBatteryPercentIsRoundedNotTruncated() {
+        XCTAssertEqual(IOPowerSourceMonitor.batteryPercent(current: 20, maximum: 100), 20)
+        XCTAssertEqual(IOPowerSourceMonitor.batteryPercent(current: 204, maximum: 1000), 20)
+        XCTAssertEqual(IOPowerSourceMonitor.batteryPercent(current: 205, maximum: 1000), 21)
+        XCTAssertEqual(IOPowerSourceMonitor.batteryPercent(current: 194, maximum: 1000), 19)
+        XCTAssertEqual(IOPowerSourceMonitor.batteryPercent(current: 195, maximum: 1000), 20)
+    }
+
     func testLockStartedAlreadyOnLowBatteryNeverTakesTheAssertion() {
         power.state = PowerSourceState(onBattery: true, batteryPercent: 12)
         let model = makeModel()

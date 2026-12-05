@@ -39,6 +39,11 @@ struct RecoveryHelpSection: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
+            Text(verbatim: KeepAwakePolicy.helpText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
             if isExpanded {
                 expandedContent
                     .padding(.top, 6)
@@ -69,11 +74,6 @@ struct RecoveryHelpSection: View {
             Text(verbatim: "Input comes back right away, and your other apps stay open.")
                 .font(.caption)
                 .fixedSize(horizontal: false, vertical: true)
-
-            Text(verbatim: KeepAwakePolicy.helpText)
-                .font(.caption)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 4)
 
             Text(verbatim: "Last resort: hold the power button until the Mac turns off. Unsaved work may be lost.")
                 .font(.caption)

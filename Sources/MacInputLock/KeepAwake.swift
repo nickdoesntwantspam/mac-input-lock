@@ -87,6 +87,14 @@ final class IOPowerSourceMonitor: PowerSourceMonitoring {
         onChange = nil
     }
 
+    /// Rounded to the nearest percent (half away from zero). An unreadable reading
+    /// (maximum <= 0) returns nil; KeepAwakePolicy.shouldRelease then leaves the
+    /// assertion held (the fail-safe).
+    static func batteryPercent(current: Int, maximum: Int) -> Int? {
+        guard maximum > 0 else { return nil }
+        return Int((Double(current) * 100.0 / Double(maximum)).rounded(.toNearestOrAwayFromZero))
+    }
+
     nonisolated static func read() -> PowerSourceState {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else { return .ac }
         let providing = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() as String?
@@ -100,8 +108,8 @@ final class IOPowerSourceMonitor: PowerSourceMonitoring {
                 (description[kIOPSTypeKey] as? String) == kIOPSInternalBatteryType,
                 let current = description[kIOPSCurrentCapacityKey] as? Int,
                 let maximum = description[kIOPSMaxCapacityKey] as? Int,
-                maximum > 0 else { continue }
-            state.batteryPercent = current * 100 / maximum
+                let percent = batteryPercent(current: current, maximum: maximum) else { continue }
+            state.batteryPercent = percent
             break
         }
         return state
