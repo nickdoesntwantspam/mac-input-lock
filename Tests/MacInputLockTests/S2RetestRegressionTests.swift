@@ -21,6 +21,53 @@ private final class FakeDisplaySleepAssertion: DisplaySleepAssertion {
     }
 }
 
+@MainActor
+private final class FakePowerSource: PowerSourceMonitoring {
+    var state = PowerSourceState.ac
+    private(set) var onChange: (@MainActor () -> Void)?
+    var isObserving: Bool { onChange != nil }
+
+    func current() -> PowerSourceState { state }
+    func startObserving(_ onChange: @escaping @MainActor () -> Void) { self.onChange = onChange }
+    func stopObserving() { onChange = nil }
+
+    func change(to newState: PowerSourceState) {
+        state = newState
+        onChange?()
+    }
+}
+
+@MainActor
+private final class FakeScheduler: KeepAwakeScheduling {
+    final class Token: KeepAwakeCancellable {
+        var action: (@MainActor () -> Void)?
+        let interval: TimeInterval
+        init(interval: TimeInterval, action: @escaping @MainActor () -> Void) {
+            self.interval = interval
+            self.action = action
+        }
+        func cancel() { action = nil }
+    }
+
+    private(set) var tokens: [Token] = []
+    var pending: [Token] { tokens.filter { $0.action != nil } }
+
+    func schedule(after interval: TimeInterval, _ action: @escaping @MainActor () -> Void) -> KeepAwakeCancellable {
+        let token = Token(interval: interval, action: action)
+        tokens.append(token)
+        return token
+    }
+
+    /// Simulates the cap elapsing.
+    func fireAll() {
+        for token in pending {
+            let action = token.action
+            token.action = nil
+            action?()
+        }
+    }
+}
+
 /// Regression tests for Nick's S2 real-Mac retest (2026-12-04): bug A (⌃⌥⌘D never locked
 /// unless the app was active, after a grant that arrived after launch), bug E (keys blocked at
 /// the lock screen after lid close), the display-awake assertion and UX's release notice.
@@ -29,11 +76,15 @@ final class S2RetestRegressionTests: XCTestCase {
     private var suiteName = ""
     private var defaults: UserDefaults!
     private var assertion: FakeDisplaySleepAssertion!
+    private var power: FakePowerSource!
+    private var scheduler: FakeScheduler!
 
     override func setUp() async throws {
         suiteName = "MacInputLockTests.S2Retest.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)
         assertion = FakeDisplaySleepAssertion()
+        power = FakePowerSource()
+        scheduler = FakeScheduler()
     }
 
     override func tearDown() async throws {
@@ -52,6 +103,9 @@ final class S2RetestRegressionTests: XCTestCase {
             observesInputSourceChanges: false,
             observesSystemLockEvents: false,
             displaySleepAssertion: assertion,
+            powerSource: power,
+            keepAwakeScheduler: scheduler,
+            keepAwakePolicy: .standard,
             accessibilityGranted: { accessibilityGranted },
             requestAccessibility: {}
         )
@@ -379,6 +433,137 @@ final class S2RetestRegressionTests: XCTestCase {
         let relaunched = makeModel()
         XCTAssertNil(relaunched.lastSystemRelease)
     }
+
+    // MARK: - Keep-awake cap (4h / battery <= 20%)
+
+    func testStandardPolicyIsFourHoursAndTwentyPercent() {
+        XCTAssertEqual(KeepAwakePolicy.standard.maxLockDuration, 14_400)
+        XCTAssertEqual(KeepAwakePolicy.standard.lowBatteryPercent, 20)
+        XCTAssertEqual(
+            KeepAwakePolicy.helpText,
+            "While a lock is on, your Mac stays awake and the screen stays on. After 4 hours, or when the battery gets low, your Mac can sleep again, and sleeping ends the lock."
+        )
+    }
+
+    func testCapReleasesTheAssertionWithoutUnlocking() {
+        let model = makeModel()
+        model.state = .locked
+        XCTAssertTrue(assertion.isHeld)
+        XCTAssertEqual(scheduler.pending.map(\.interval), [14_400])
+
+        scheduler.fireAll()
+        XCTAssertFalse(assertion.isHeld, "after 4 h the Mac may sleep again")
+        XCTAssertEqual(model.state, .locked, "the cap never unlocks")
+        XCTAssertEqual(model.keepAwakeReleaseReason, .maxLockDuration)
+        XCTAssertNil(model.lastSystemRelease)
+    }
+
+    func testLowBatteryOnBatteryReleasesWithoutUnlocking() {
+        let model = makeModel()
+        model.state = .locked
+        XCTAssertTrue(power.isObserving, "power changes are watched while the assertion is held")
+
+        power.change(to: PowerSourceState(onBattery: true, batteryPercent: 21))
+        XCTAssertTrue(assertion.isHeld)
+        power.change(to: PowerSourceState(onBattery: true, batteryPercent: 20))
+        XCTAssertFalse(assertion.isHeld)
+        XCTAssertEqual(model.state, .locked)
+        XCTAssertEqual(model.keepAwakeReleaseReason, .lowBattery)
+        XCTAssertFalse(power.isObserving)
+        XCTAssertTrue(scheduler.pending.isEmpty, "the cap timer is cancelled too")
+    }
+
+    func testLowBatteryOnACDoesNotRelease() {
+        let model = makeModel()
+        model.state = .locked
+        power.change(to: PowerSourceState(onBattery: false, batteryPercent: 5))
+        XCTAssertTrue(assertion.isHeld)
+        XCTAssertNil(model.keepAwakeReleaseReason)
+    }
+
+    func testLockStartedAlreadyOnLowBatteryNeverTakesTheAssertion() {
+        power.state = PowerSourceState(onBattery: true, batteryPercent: 12)
+        let model = makeModel()
+        model.state = .locked
+        XCTAssertFalse(assertion.isHeld)
+        XCTAssertEqual(assertion.createCount, 0)
+        XCTAssertEqual(model.state, .locked)
+        XCTAssertEqual(model.keepAwakeReleaseReason, .lowBattery)
+    }
+
+    func testReleaseThenWillSleepEndsTheLockWithTheSleepCopy() {
+        let model = makeModel()
+        model.state = .locked
+        scheduler.fireAll()
+        XCTAssertEqual(model.state, .locked)
+
+        model.releaseForSystemEvent(.willSleep)
+        XCTAssertEqual(model.state, .idle)
+        let release = SystemRelease(group: .sleep, wasLocked: true)
+        XCTAssertEqual(model.visibleSystemRelease, release)
+        XCTAssertEqual(SystemReleaseNoticeCopy.detail(for: release), "Your Mac went to sleep, so the lock ended.")
+    }
+
+    func testNoRetakeWithinTheSameLockAfterRelease() {
+        let model = makeModel()
+        model.state = .locked
+        power.change(to: PowerSourceState(onBattery: true, batteryPercent: 15))
+        XCTAssertFalse(assertion.isHeld)
+
+        power.change(to: PowerSourceState(onBattery: false, batteryPercent: 15)) // plugged back in
+        model.keepAwakeController.powerSourceChanged()
+        model.keepAwakeController.capReached()
+        model.state = .locked
+        XCTAssertFalse(assertion.isHeld)
+        XCTAssertEqual(assertion.createCount, 1)
+    }
+
+    func testNewLockResetsTheCap() {
+        let model = makeModel()
+        model.state = .locked
+        scheduler.fireAll()
+        XCTAssertFalse(assertion.isHeld)
+
+        model.toggleInstantLock() // unlock
+        XCTAssertNotEqual(model.state, .locked)
+        XCTAssertNil(model.keepAwakeReleaseReason)
+
+        model.state = .locked // a new lock
+        XCTAssertTrue(assertion.isHeld)
+        XCTAssertEqual(assertion.createCount, 2)
+        XCTAssertNil(model.keepAwakeReleaseReason)
+        XCTAssertEqual(scheduler.pending.count, 1, "a fresh 4 h cap")
+    }
+
+    func testUnlockCancelsTheCapAndStopsWatchingPower() {
+        let model = makeModel()
+        model.state = .locked
+        model.toggleInstantLock()
+        XCTAssertTrue(scheduler.pending.isEmpty)
+        XCTAssertFalse(power.isObserving)
+        XCTAssertFalse(assertion.isHeld)
+    }
+
+    func testRealPowerSourceReadDoesNotCrash() {
+        let state = IOPowerSourceMonitor.read()
+        if let percent = state.batteryPercent {
+            XCTAssertTrue((0...100).contains(percent))
+        }
+    }
+
+    #if DEBUG
+    func testDebugOverridesForRunnersAndQA() {
+        let policy = DebugHooks.keepAwakePolicy(
+            base: .standard,
+            environment: ["MIL_DEBUG_KEEP_AWAKE_CAP_SECONDS": "20", "MIL_DEBUG_LOW_BATTERY_PERCENT": "90"]
+        )
+        XCTAssertEqual(policy, KeepAwakePolicy(maxLockDuration: 20, lowBatteryPercent: 90))
+        XCTAssertEqual(DebugHooks.keepAwakePolicy(base: .standard, environment: ["MIL_DEBUG_KEEP_AWAKE_CAP_SECONDS": "-1"]), .standard)
+        XCTAssertEqual(DebugHooks.keepAwakePolicy(base: .standard, environment: [:]), .standard)
+        XCTAssertTrue(DebugHooks.simulatedSleepEnabled(environment: ["MIL_DEBUG_SIMULATED_SLEEP": "1"]))
+        XCTAssertFalse(DebugHooks.simulatedSleepEnabled(environment: [:]))
+    }
+    #endif
 
     // MARK: - Build identity
 

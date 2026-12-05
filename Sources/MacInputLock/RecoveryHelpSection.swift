@@ -70,6 +70,11 @@ struct RecoveryHelpSection: View {
                 .font(.caption)
                 .fixedSize(horizontal: false, vertical: true)
 
+            Text(verbatim: KeepAwakePolicy.helpText)
+                .font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4)
+
             Text(verbatim: "Last resort: hold the power button until the Mac turns off. Unsaved work may be lost.")
                 .font(.caption)
                 .fixedSize(horizontal: false, vertical: true)

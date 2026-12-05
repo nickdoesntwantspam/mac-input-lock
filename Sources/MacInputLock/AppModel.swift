@@ -27,7 +27,8 @@ final class AppModel {
     private var lockGeneration = 0
     @ObservationIgnored private var inputSourceObserver: NSObjectProtocol?
     @ObservationIgnored private var systemLockGuard: SystemLockGuard?
-    @ObservationIgnored private let displaySleepAssertion: DisplaySleepAssertion
+    @ObservationIgnored private let keepAwake: KeepAwakeController
+    @ObservationIgnored private var debugSimulatedSleepObserver: NSObjectProtocol?
     @ObservationIgnored private let accessibilityGranted: @MainActor () -> Bool
     @ObservationIgnored private let requestAccessibility: @MainActor () -> Void
     /// Why the last lock or countdown ended because of the system (UX notice). In memory only:
@@ -38,12 +39,13 @@ final class AppModel {
 
     var state: State = .idle {
         didSet {
-            // Keep the display awake only while input is blocked (1.3.2 behavior). Every
-            // unlock path leaves .locked, so every path releases the assertion.
-            if state == .locked {
-                displaySleepAssertion.acquire()
-            } else {
-                displaySleepAssertion.release()
+            // Keep the display awake only while input is blocked (new in S2; 1.3.2 held no
+            // assertion), capped by KeepAwakePolicy. Every unlock path leaves .locked, so
+            // every path releases the assertion; a new lock resets the cap.
+            if state == .locked, oldValue != .locked {
+                keepAwake.lockBegan()
+            } else if state != .locked, oldValue == .locked {
+                keepAwake.lockEnded()
             }
         }
     }
@@ -69,10 +71,18 @@ final class AppModel {
         observesInputSourceChanges: Bool = true,
         observesSystemLockEvents: Bool = true,
         displaySleepAssertion: DisplaySleepAssertion = IOPMDisplaySleepAssertion(),
+        powerSource: PowerSourceMonitoring = IOPowerSourceMonitor(),
+        keepAwakeScheduler: KeepAwakeScheduling = MainRunLoopKeepAwakeScheduler(),
+        keepAwakePolicy: KeepAwakePolicy = .current(),
         accessibilityGranted: @escaping @MainActor () -> Bool = { AccessibilityPermission.isGranted },
         requestAccessibility: @escaping @MainActor () -> Void = { AccessibilityPermission.request() }
     ) {
-        self.displaySleepAssertion = displaySleepAssertion
+        self.keepAwake = KeepAwakeController(
+            assertion: displaySleepAssertion,
+            powerSource: powerSource,
+            scheduler: keepAwakeScheduler,
+            policy: keepAwakePolicy
+        )
         self.accessibilityGranted = accessibilityGranted
         self.requestAccessibility = requestAccessibility
         self.blocker = blocker
@@ -94,6 +104,19 @@ final class AppModel {
                 self?.releaseForSystemEvent(trigger)
             }
         }
+        #if DEBUG
+        if observesSystemLockEvents, DebugHooks.simulatedSleepEnabled() {
+            debugSimulatedSleepObserver = DistributedNotificationCenter.default().addObserver(
+                forName: DebugHooks.simulatedSleepNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.releaseForSystemEvent(.willSleep)
+                }
+            }
+        }
+        #endif
         if observesInputSourceChanges {
             inputSourceObserver = DistributedNotificationCenter.default().addObserver(
                 forName: KeyboardLayout.selectedInputSourceChangedNotification,
@@ -265,7 +288,17 @@ final class AppModel {
         transitionTask?.cancel()
         transitionTask = nil
         blocker.stop()
-        displaySleepAssertion.release()
+        keepAwake.lockEnded()
+    }
+
+    /// Why the display assertion was handed back during the current lock (tests, diagnostics).
+    var keepAwakeReleaseReason: KeepAwakeController.ReleaseReason? {
+        keepAwake.releaseReason
+    }
+
+    /// Test seam for the cap timer and power-source changes.
+    var keepAwakeController: KeepAwakeController {
+        keepAwake
     }
 
     /// Re-validates against the layout active now (lock-time check, §3 and D6). An invalid

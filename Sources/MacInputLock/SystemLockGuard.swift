@@ -129,7 +129,9 @@ struct SessionInputState: Equatable, Sendable {
                 state.onConsole = onConsole
             }
         }
-        if IsSecureEventInputEnabled(), let pid = secureInputOwnerPID() {
+        // Diagnostic only, so looked up lazily: only when the session check already says the
+        // session is locked or switched out (never on the hot path of an unlocked desktop).
+        if state.requiresRelease, IsSecureEventInputEnabled(), let pid = secureInputOwnerPID() {
             state.secureInputOwnerIsLoginWindow = isLoginWindow(pid: pid)
         }
         return state
@@ -163,7 +165,7 @@ struct SessionInputState: Equatable, Sendable {
     }
 }
 
-// MARK: - Display sleep assertion (kept awake while locked, as in 1.3.2)
+// MARK: - Display sleep assertion (kept awake while locked; new in S2, 1.3.2 held none)
 
 protocol DisplaySleepAssertion: AnyObject {
     var isHeld: Bool { get }
