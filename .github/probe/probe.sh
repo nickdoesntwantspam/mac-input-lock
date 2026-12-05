@@ -116,3 +116,34 @@ for NAME in old fix; do
 done
 echo "===== SUMMARY ====="
 cat /tmp/results.txt
+
+echo "===== late-grant mechanism probe ====="
+cat > /tmp/late.swift <<'SWIFT'
+import AppKit
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+func p(_ s: String) { print("LATE t=\(String(format: "%.1f", ProcessInfo.processInfo.systemUptime)) \(s)"); fflush(stdout) }
+p("start trusted=\(AXIsProcessTrusted())")
+_ = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { e in p("ORIG-monitor key=\(e.keyCode)") }
+var last = AXIsProcessTrusted(); var re: Any?
+Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+  let now = AXIsProcessTrusted()
+  if now != last { p("trust flipped to \(now)"); last = now
+    if now { re = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { e in p("REINSTALLED-monitor key=\(e.keyCode)") } } }
+}
+DispatchQueue.main.asyncAfter(deadline: .now() + 14) { p("end trusted=\(AXIsProcessTrusted())"); exit(0) }
+app.run()
+SWIFT
+swiftc -O /tmp/late.swift -o /tmp/late
+for variant in sqlite-only sqlite-plus-tccd-restart; do
+  echo "--- variant $variant"
+  revoke /tmp/late
+  /tmp/late > /tmp/late.log 2>&1 &
+  sleep 3; grant /tmp/late
+  [[ $variant == sqlite-plus-tccd-restart ]] && { sudo killall tccd; killall tccd 2>/dev/null; }
+  sleep 4
+  /tmp/postkey $KEY_D $FLAG_COC; sleep 1
+  wait; cat /tmp/late.log
+done
+echo "--- fix app log lines"
+log show --last 15m --style compact --predicate 'process == "MacInputLock"' 2>/dev/null | grep -i "re-installed\|RegisterEventHotKey" | head
