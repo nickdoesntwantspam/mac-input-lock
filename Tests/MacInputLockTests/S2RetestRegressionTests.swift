@@ -160,22 +160,25 @@ final class S2RetestRegressionTests: XCTestCase {
     }
 
     func testBackstopPassesKeysThroughWhenSessionIsLocked() {
-        var state = SessionInputState.unlockedDesktop
-        state.screenIsLocked = true
+        var snapshot = SessionInputState.unlockedDesktop
+        snapshot.screenIsLocked = true
+        let state = snapshot
         let blocker = InputBlocker(sessionStateProvider: { state })
         XCTAssertNotNil(blocker.handle(type: .keyDown, event: keyDown()), "lock screen: the key must pass through")
     }
 
     func testBackstopPassesKeysThroughWhenUserSwitchedOut() {
-        var state = SessionInputState.unlockedDesktop
-        state.onConsole = false
+        var snapshot = SessionInputState.unlockedDesktop
+        snapshot.onConsole = false
+        let state = snapshot
         let blocker = InputBlocker(sessionStateProvider: { state })
         XCTAssertNotNil(blocker.handle(type: .keyDown, event: keyDown()))
     }
 
     func testBackstopKeepsBlockingWithStaleLoginWindowSecureInput() {
-        var state = SessionInputState.unlockedDesktop
-        state.secureInputOwnerIsLoginWindow = true
+        var snapshot = SessionInputState.unlockedDesktop
+        snapshot.secureInputOwnerIsLoginWindow = true
+        let state = snapshot
         let blocker = InputBlocker(sessionStateProvider: { state })
         XCTAssertNil(blocker.handle(type: .keyDown, event: keyDown()), "stale loginwindow Secure Input alone must not release")
     }
