@@ -2,6 +2,10 @@ import CoreGraphics
 import Foundation
 
 final class InputBlocker: @unchecked Sendable {
+    /// Called on the event-tap thread right after the tap has been released, with the
+    /// release time (`ProcessInfo.systemUptime`). Must not wait on the main thread.
+    typealias ReleaseHandler = @Sendable (_ releasedAt: TimeInterval) -> Void
+
     enum BlockerError: LocalizedError {
         case eventTapUnavailable
 
@@ -10,24 +14,36 @@ final class InputBlocker: @unchecked Sendable {
         }
     }
 
+    private struct TapResources {
+        let tap: CFMachPort
+        let source: CFRunLoopSource
+        let runLoop: CFRunLoop
+    }
+
     private let lock = NSLock()
     private let eventQueue = DispatchQueue(label: "com.nicholaswilliams.MacInputLock.event-tap")
     private var matcher: SequenceMatcher?
-    private var eventTap: CFMachPort?
-    private var runLoopSource: CFRunLoopSource?
-    private var eventRunLoop: CFRunLoop?
-    private var onUnlock: (@Sendable () -> Void)?
+    private var layout: KeyboardLayout?
+    private var resources: TapResources?
+    private var onRelease: ReleaseHandler?
 
     var isRunning: Bool {
-        lock.withLock { eventTap != nil }
+        lock.withLock { resources != nil }
     }
 
-    func start(sequence: UnlockSequence, onUnlock: @escaping @Sendable () -> Void) throws {
+    /// - Parameter layout: the keyboard layout captured at lock time, used for matching for
+    ///   the whole lock. `nil` falls back to the event's own Unicode string.
+    func start(
+        sequence: UnlockSequence,
+        layout: KeyboardLayout?,
+        onRelease: @escaping ReleaseHandler
+    ) throws {
         stop()
 
         lock.withLock {
             matcher = SequenceMatcher(sequence: sequence)
-            self.onUnlock = onUnlock
+            self.layout = layout
+            self.onRelease = onRelease
         }
 
         let ready = DispatchSemaphore(value: 0)
@@ -43,37 +59,57 @@ final class InputBlocker: @unchecked Sendable {
         guard isRunning else {
             lock.withLock {
                 matcher = nil
-                self.onUnlock = nil
+                self.layout = nil
+                self.onRelease = nil
             }
             throw BlockerError.eventTapUnavailable
         }
     }
 
+    /// Releases the tap from outside the tap thread. Idempotent: a no-op if the tap was
+    /// already released (for example from inside the callback).
     func stop() {
-        let resources = lock.withLock { () -> (CFMachPort?, CFRunLoopSource?, CFRunLoop?) in
-            matcher = nil
-            onUnlock = nil
-            return (eventTap, runLoopSource, eventRunLoop)
-        }
-
-        guard let tap = resources.0, let source = resources.1, let runLoop = resources.2 else {
-            return
-        }
+        guard let taken = takeResources() else { return }
 
         let stopped = DispatchSemaphore(value: 0)
-        CFRunLoopPerformBlock(runLoop, CFRunLoopMode.commonModes.rawValue) { [weak self] in
-            CGEvent.tapEnable(tap: tap, enable: false)
-            CFRunLoopRemoveSource(runLoop, source, .commonModes)
-            self?.lock.withLock {
-                self?.eventTap = nil
-                self?.runLoopSource = nil
-                self?.eventRunLoop = nil
-            }
-            CFRunLoopStop(runLoop)
+        CFRunLoopPerformBlock(taken.runLoop, CFRunLoopMode.commonModes.rawValue) {
+            CGEvent.tapEnable(tap: taken.tap, enable: false)
+            CFRunLoopRemoveSource(taken.runLoop, taken.source, .commonModes)
+            CFRunLoopStop(taken.runLoop)
             stopped.signal()
         }
-        CFRunLoopWakeUp(runLoop)
-        stopped.wait()
+        CFRunLoopWakeUp(taken.runLoop)
+        if stopped.wait(timeout: .now() + 1) == .timedOut {
+            // Never leave input blocked because the tap thread is unresponsive.
+            CGEvent.tapEnable(tap: taken.tap, enable: false)
+        }
+    }
+
+    /// Exactly one caller (callback or `stop()`) wins the resources, so teardown happens once
+    /// and neither side ever waits for the other.
+    private func takeResources() -> TapResources? {
+        lock.withLock {
+            let taken = resources
+            resources = nil
+            matcher = nil
+            layout = nil
+            return taken
+        }
+    }
+
+    /// Runs on the tap thread inside the callback (spec acceptance A). Disables and tears down
+    /// the tap without waiting on main, then notifies main asynchronously for UI only.
+    private func releaseFromCallback() {
+        let handler = lock.withLock { () -> ReleaseHandler? in
+            let handler = onRelease
+            onRelease = nil
+            return handler
+        }
+        guard let taken = takeResources() else { return }
+        CGEvent.tapEnable(tap: taken.tap, enable: false)
+        CFRunLoopRemoveSource(taken.runLoop, taken.source, .commonModes)
+        CFRunLoopStop(taken.runLoop)
+        handler?(ProcessInfo.processInfo.systemUptime)
     }
 
     private func installEventTap(ready: DispatchSemaphore) {
@@ -90,12 +126,10 @@ final class InputBlocker: @unchecked Sendable {
             return
         }
 
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        let runLoop = CFRunLoopGetCurrent()
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)!
+        let runLoop = CFRunLoopGetCurrent()!
         lock.withLock {
-            eventTap = tap
-            runLoopSource = source
-            eventRunLoop = runLoop
+            resources = TapResources(tap: tap, source: source, runLoop: runLoop)
         }
         CFRunLoopAddSource(runLoop, source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
@@ -105,40 +139,58 @@ final class InputBlocker: @unchecked Sendable {
 
     fileprivate func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap = lock.withLock({ eventTap }) {
+            if let tap = lock.withLock({ resources?.tap }) {
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
             return Unmanaged.passUnretained(event)
         }
 
         if type == .keyDown {
-            if InstantLockShortcut.matches(
-                keyCode: CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode)),
-                flags: event.flags
-            ) {
-                let callback = lock.withLock { onUnlock }
-                if let callback {
-                    DispatchQueue.main.async(execute: callback)
+            let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+
+            // ⌃⌥⌘D is checked before sequence matching, so its Option never reaches the matcher.
+            if InstantLockShortcut.matches(keyCode: keyCode, flags: event.flags) {
+                let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+                if !isRepeat {
+                    releaseFromCallback()
                 }
                 return nil
             }
 
-            var length = 0
-            var buffer = [UniChar](repeating: 0, count: 16)
-            event.keyboardGetUnicodeString(maxStringLength: buffer.count, actualStringLength: &length, unicodeString: &buffer)
-            let text = String(utf16CodeUnits: buffer, count: length)
-            let callback = lock.withLock { () -> (@Sendable () -> Void)? in
-                guard var currentMatcher = matcher else { return nil }
+            let unlocked = lock.withLock { () -> Bool in
+                guard var currentMatcher = matcher else { return false }
+                guard let text = Self.matchingText(for: event, keyCode: keyCode, layout: layout) else {
+                    // Dead-key press: no character, and the matcher is not reset.
+                    return false
+                }
                 let unlocked = currentMatcher.consume(text)
                 matcher = currentMatcher
-                return unlocked ? onUnlock : nil
+                return unlocked
             }
-            if let callback {
-                DispatchQueue.main.async(execute: callback)
+            if unlocked {
+                releaseFromCallback()
             }
         }
 
         return nil
+    }
+
+    private static func matchingText(for event: CGEvent, keyCode: CGKeyCode, layout: KeyboardLayout?) -> String? {
+        if let layout {
+            return layout.character(
+                keyCode: keyCode,
+                shift: event.flags.contains(.maskShift),
+                option: event.flags.contains(.maskAlternate)
+            )
+        }
+        var length = 0
+        var buffer = [UniChar](repeating: 0, count: 16)
+        event.keyboardGetUnicodeString(maxStringLength: buffer.count, actualStringLength: &length, unicodeString: &buffer)
+        return CapsLockNormalizer.normalize(
+            String(utf16CodeUnits: buffer, count: length),
+            capsLock: event.flags.contains(.maskAlphaShift),
+            shift: event.flags.contains(.maskShift)
+        )
     }
 
     deinit {

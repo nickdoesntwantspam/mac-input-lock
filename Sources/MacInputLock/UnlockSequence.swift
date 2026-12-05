@@ -6,28 +6,13 @@ struct UnlockSequence: Equatable, Sendable {
 
     let value: String
 
-    init(_ value: String) throws {
-        guard value.count >= Self.minimumLength else {
-            throw ValidationError.tooShort
-        }
-        guard !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
-            throw ValidationError.containsControlCharacter
+    /// Accepts only sequences that can be typed with single keys, with or without Shift,
+    /// on the given layout (spec acceptance C). Short sequences are valid.
+    init(_ value: String, typeable: TypeableCharacters) throws {
+        if let issue = SequenceValidator.firstIssue(in: value, on: typeable) {
+            throw issue
         }
         self.value = value
-    }
-
-    enum ValidationError: LocalizedError, Equatable {
-        case tooShort
-        case containsControlCharacter
-
-        var errorDescription: String? {
-            switch self {
-            case .tooShort:
-                "An unlock sequence is required."
-            case .containsControlCharacter:
-                "Use visible characters only."
-            }
-        }
     }
 }
 

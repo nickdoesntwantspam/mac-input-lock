@@ -13,50 +13,122 @@ final class AppModel {
         case error(String)
     }
 
-    private enum DefaultsKey {
+    enum DefaultsKey {
         static let unlockSequence = "unlockSequence"
+        /// Input-source ID of the layout active when the sequence was last saved (§4.2a).
+        static let unlockSequenceLayoutID = "unlockSequenceLayoutID"
     }
 
     private let blocker: InputBlocker
     private let defaults: UserDefaults
     private let hotKey: GlobalHotKey
+    private let layoutProvider: @MainActor () -> KeyboardLayout?
     private var transitionTask: Task<Void, Never>?
+    private var lockGeneration = 0
+    @ObservationIgnored private var inputSourceObserver: NSObjectProtocol?
 
     var state: State = .idle
     var sequenceText: String
+    private(set) var keyboardLayout: KeyboardLayout?
+    private(set) var storedSequence: String?
+    private(set) var storedLayoutID: String?
+    /// Increments on every successful save; the reset prompt uses it to show "saved".
+    private(set) var sequenceSaveCount = 0
+    /// True only for the Accessibility-permission and event-tap errors (AC1.6).
+    private(set) var errorOffersAccessibilitySettings = false
+    /// D7: set when main handled a tap-thread release more than 2 s late.
+    private(set) var restoredFeedbackSuppressed = false
+
+    /// Shows the control window in the `.sequenceNeedsReset` state instead of locking.
+    @ObservationIgnored var onSequenceNeedsReset: (@MainActor (SequenceResetPrompt) -> Void)?
 
     init(
         blocker: InputBlocker = InputBlocker(),
         defaults: UserDefaults = .standard,
-        hotKey: GlobalHotKey = GlobalHotKey()
+        hotKey: GlobalHotKey = GlobalHotKey(),
+        layoutProvider: @escaping @MainActor () -> KeyboardLayout? = { KeyboardLayout.current() },
+        observesInputSourceChanges: Bool = true
     ) {
         self.blocker = blocker
         self.defaults = defaults
         self.hotKey = hotKey
-        sequenceText = defaults.string(forKey: DefaultsKey.unlockSequence) ?? UnlockSequence.defaultValue
+        self.layoutProvider = layoutProvider
+        // Decision 3: the stored value is shown exactly as saved; it is never trimmed,
+        // replaced, or rewritten here.
+        let stored = defaults.string(forKey: DefaultsKey.unlockSequence)
+        storedSequence = stored
+        storedLayoutID = defaults.string(forKey: DefaultsKey.unlockSequenceLayoutID)
+        sequenceText = stored ?? UnlockSequence.defaultValue
+        keyboardLayout = layoutProvider()
         hotKey.onPress = { [weak self] in
             self?.toggleInstantLock()
         }
-    }
-
-    var validationMessage: String? {
-        do {
-            _ = try UnlockSequence(sequenceText)
-            return nil
-        } catch {
-            return error.localizedDescription
+        if observesInputSourceChanges {
+            inputSourceObserver = DistributedNotificationCenter.default().addObserver(
+                forName: KeyboardLayout.selectedInputSourceChangedNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.refreshKeyboardLayout()
+                }
+            }
         }
     }
 
-    func saveSequence() {
-        guard validationMessage == nil else { return }
-        defaults.set(sequenceText, forKey: DefaultsKey.unlockSequence)
+    // MARK: - Validation
+
+    var typeableCharacters: TypeableCharacters {
+        keyboardLayout?.typeableCharacters ?? .asciiFallback
     }
+
+    var sequenceValidation: SequenceValidation {
+        SequenceValidator.validate(sequenceText, on: typeableCharacters)
+    }
+
+    /// The red error for the message slot (V1–V6), or nil. Start is disabled while non-nil.
+    var validationMessage: String? {
+        guard let issue = sequenceValidation.issue else { return nil }
+        if let storedSequence, sequenceText == storedSequence, resetKind(for: issue) == .unusable {
+            return SequenceValidator.savedSequenceUnusablePrefix + issue.message
+        }
+        return issue.message
+    }
+
+    /// The orange short-sequence warning (V7), or nil.
+    var validationWarning: String? {
+        sequenceValidation == .short ? SequenceValidator.shortWarning : nil
+    }
+
+    var helperText: String {
+        SequenceValidator.helperText(for: sequenceText)
+    }
+
+    func refreshKeyboardLayout() {
+        keyboardLayout = layoutProvider()
+    }
+
+    func saveSequence() {
+        guard sequenceValidation.issue == nil else { return }
+        defaults.set(sequenceText, forKey: DefaultsKey.unlockSequence)
+        storedSequence = sequenceText
+        if let id = keyboardLayout?.id {
+            defaults.set(id, forKey: DefaultsKey.unlockSequenceLayoutID)
+            storedLayoutID = id
+        }
+        sequenceSaveCount += 1
+    }
+
+    private func resetKind(for issue: SequenceIssue) -> SequenceResetPrompt.Kind {
+        SequenceResetPrompt.kind(for: issue, storedLayoutID: storedLayoutID, currentLayoutID: keyboardLayout?.id)
+    }
+
+    // MARK: - Locking
 
     func start() {
         transitionTask?.cancel()
         do {
-            let sequence = try preparedSequence()
+            let (sequence, layout) = try preparedSequence()
             state = .arming(secondsRemaining: 5)
             transitionTask = Task { [weak self] in
                 for remaining in stride(from: 4, through: 1, by: -1) {
@@ -66,10 +138,10 @@ final class AppModel {
                 }
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { return }
-                self?.activate(sequence: sequence)
+                self?.activate(sequence: sequence, layout: layout)
             }
         } catch {
-            state = .error(error.localizedDescription)
+            handlePreparationFailure(error)
         }
     }
 
@@ -94,37 +166,84 @@ final class AppModel {
             transitionTask?.cancel()
             transitionTask = nil
             do {
-                activate(sequence: try preparedSequence())
+                let (sequence, layout) = try preparedSequence()
+                activate(sequence: sequence, layout: layout)
             } catch {
-                state = .error(error.localizedDescription)
+                handlePreparationFailure(error)
             }
         }
     }
 
-    private func preparedSequence() throws -> UnlockSequence {
-        let sequence = try UnlockSequence(sequenceText)
+    /// Re-validates against the layout active now (lock-time check, §3 and D6). An invalid
+    /// value never locks and never touches defaults (Decision 3).
+    private func preparedSequence() throws -> (UnlockSequence, KeyboardLayout?) {
+        refreshKeyboardLayout()
+        if let issue = sequenceValidation.issue {
+            throw PreparationError.sequenceNeedsReset(SequenceResetPrompt(
+                kind: resetKind(for: issue),
+                character: issue.offendingCharacter,
+                layoutName: typeableCharacters.layoutName
+            ))
+        }
+        let sequence = try UnlockSequence(sequenceText, typeable: typeableCharacters)
         guard AccessibilityPermission.isGranted else {
             AccessibilityPermission.request()
-            throw ShortcutError.accessibilityRequired
+            throw PreparationError.accessibilityRequired
         }
         saveSequence()
-        return sequence
+        return (sequence, keyboardLayout)
     }
 
-    private func activate(sequence: UnlockSequence) {
+    private func handlePreparationFailure(_ error: Error) {
+        if let preparationError = error as? PreparationError,
+           case let .sequenceNeedsReset(prompt) = preparationError {
+            onSequenceNeedsReset?(prompt)
+            return
+        }
+        setError(error.localizedDescription)
+    }
+
+    private func setError(_ message: String) {
+        errorOffersAccessibilitySettings = true
+        state = .error(message)
+    }
+
+    private func activate(sequence: UnlockSequence, layout: KeyboardLayout?) {
+        lockGeneration += 1
+        let generation = lockGeneration
         do {
-            try blocker.start(sequence: sequence) { [weak self] in
-                Task { @MainActor in self?.unlock() }
+            try blocker.start(sequence: sequence, layout: layout) { [weak self] releasedAt in
+                // Tap thread: input is already restored. Only UI catches up on main.
+                Task { @MainActor in
+                    self?.didRelease(generation: generation, releasedAt: releasedAt)
+                }
             }
+            restoredFeedbackSuppressed = false
             state = .locked
+            #if DEBUG
+            DebugHooks.blockMainAfterLockIfRequested()
+            #endif
         } catch {
-            state = .error(error.localizedDescription)
+            setError(error.localizedDescription)
         }
     }
 
+    /// Main-thread unlock (for example a hotkey press handled by the monitor). Idempotent.
     private func unlock() {
         blocker.stop()
+        didRelease(generation: lockGeneration, releasedAt: ProcessInfo.processInfo.systemUptime)
+    }
+
+    /// Processes a release once. Duplicate or stale notifications are ignored.
+    private func didRelease(generation: Int, releasedAt: TimeInterval) {
+        guard generation == lockGeneration, state == .locked else { return }
+        blocker.stop()
+        restoredFeedbackSuppressed = !ReleaseTiming.showsRestoredFeedback(
+            releasedAt: releasedAt,
+            handledAt: ProcessInfo.processInfo.systemUptime
+        )
         state = .restored
+        transitionTask?.cancel()
         transitionTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled else { return }
@@ -132,11 +251,17 @@ final class AppModel {
         }
     }
 
-    private enum ShortcutError: LocalizedError {
+    enum PreparationError: LocalizedError {
         case accessibilityRequired
+        case sequenceNeedsReset(SequenceResetPrompt)
 
         var errorDescription: String? {
-            "Accessibility access is required. Enable Mac Input Lock in System Settings → Privacy & Security → Accessibility, then try again."
+            switch self {
+            case .accessibilityRequired:
+                "Accessibility access is required. Enable Mac Input Lock in System Settings → Privacy & Security → Accessibility, then try again."
+            case let .sequenceNeedsReset(prompt):
+                prompt.message
+            }
         }
     }
 }

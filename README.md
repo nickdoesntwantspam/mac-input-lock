@@ -38,10 +38,12 @@ On first use, enable **Mac Input Lock** in **System Settings → Privacy & Secur
 ## Use
 
 1. Open the lock icon in the menu bar.
-2. Choose a case-sensitive unlock sequence containing at least one visible character. This is a convenience mechanism, not a password.
+2. Choose an unlock sequence you can type with single key presses, with or without Shift or Option (letters, numbers, symbols, and spaces between them). It is case-sensitive, and Caps Lock is ignored, so `Unlock` always needs Shift on the U, and `∂` always needs Option. Use 4 or more characters; shorter sequences are allowed but easier for a child to hit by accident. This is a convenience mechanism, not a password.
 3. Press **Start**. A five-second countdown gives you time to cancel or remember the unlock sequence.
 4. A large red closing-padlock animation confirms that input is locked, then fades away. The menu bar says **Input Locked**.
 5. Type the exact unlock sequence. Every keyboard, mouse, and trackpad immediately becomes responsive again, confirmed by a green opening-padlock animation.
+
+If a sequence saved by an earlier version can no longer be typed while locked (for example it contains an emoji, an accented letter typed with two key presses such as é on a U.S. keyboard, or a space at the end), Mac Input Lock keeps it but asks you to choose a new one before it will lock.
 
 If you cannot see the menu-bar padlock, open **Mac Input Lock** again from Applications, Launchpad, or Spotlight. Reopening the already-running app always shows its full control window. The control window also includes an optional **Show Mac Input Lock in the Dock** setting for people who want a permanent second way to find it.
 
@@ -66,11 +68,23 @@ Update checks use [Sparkle](https://sparkle-project.org/) to request a public, s
 ## Safety and limitations
 
 - Test the unlock sequence before handing the Mac to a child.
-- Test `⌃⌥⌘D` as well if you plan to use the instant shortcut. The Start button remains the safer handoff method because it includes a five-second countdown.
+- Test `⌃⌥⌘D` as well if you plan to use the instant shortcut. The Start button remains the safer handoff method because it includes a five-second countdown. Holding the shortcut down counts as one press.
 - Built-in and external keyboards, mice, trackpads, scrolling, dragging, and media-key events are blocked through the macOS session event stream.
 - Hardware controls outside that event stream, including the physical power button, remain controlled by macOS.
 - The normal Force Quit window is not useful while locked because local input is blocked.
-- If the configured unlock sequence does not work, hold the physical power/Touch ID button until the Mac turns off, then restart it. This can discard unsaved work. Mac Input Lock does not automatically launch or relock after restart.
+
+### If you can't unlock
+
+1. Press `⌃⌥⌘D`. It works even if the unlock sequence doesn't.
+2. **From another device, without losing work.** If **Remote Login** was turned on *before* the lock (System Settings → General → Sharing → Remote Login), sign in from another Mac, PC, or SSH app on the same network and end the app:
+
+   ```sh
+   ssh your-user-name@your-mac-name.local
+   pkill -x MacInputLock
+   ```
+
+   Input returns immediately and your other apps stay open. Mac Input Lock does not relaunch or relock. Remote Login lets anyone who knows this Mac's user name and password sign in over the network, so turn it off when you don't need it. The Mac Input Lock control window shows the exact command for your Mac under **If you can't unlock**.
+3. **Last resort.** Hold the physical power/Touch ID button until the Mac turns off, then restart it. This can discard unsaved work. Mac Input Lock does not automatically launch or relock after restart.
 
 ## Build from source
 

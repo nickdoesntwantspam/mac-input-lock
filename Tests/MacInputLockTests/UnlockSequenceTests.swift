@@ -1,6 +1,12 @@
 import XCTest
 @testable import MacInputLock
 
+private extension UnlockSequence {
+    init(_ value: String) throws {
+        try self.init(value, typeable: .asciiFallback)
+    }
+}
+
 final class UnlockSequenceTests: XCTestCase {
     func testRejectsEmptySequence() {
         XCTAssertThrowsError(try UnlockSequence(""))
@@ -45,11 +51,17 @@ final class UnlockSequenceTests: XCTestCase {
         XCTAssertTrue(matcher.consume("Open"))
     }
 
-    func testMatcherSupportsUnicodeCharacters() throws {
-        var matcher = SequenceMatcher(sequence: try UnlockSequence("🔓é"))
+    func testMatcherSupportsTypeableUnicodeCharacters() throws {
+        let typeable = TypeableCharacters(layoutName: "Test", typeable: ["∂", "e", "l", "t", "a"])
+        var matcher = SequenceMatcher(sequence: try UnlockSequence("∂elta", typeable: typeable))
 
-        XCTAssertFalse(matcher.consume("🔓"))
-        XCTAssertTrue(matcher.consume("é"))
+        XCTAssertFalse(matcher.consume("∂el"))
+        XCTAssertTrue(matcher.consume("ta"))
+    }
+
+    func testRejectsEmojiAndAccentsThatOneKeyCannotType() {
+        XCTAssertThrowsError(try UnlockSequence("🔓open"))
+        XCTAssertThrowsError(try UnlockSequence("café"))
     }
 
     func testIncorrectSequenceDoesNotUnlock() throws {
