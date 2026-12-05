@@ -1,8 +1,8 @@
-# THROWAWAY probe (Engineer 2026-12-04). Branch probe/s2-retest-a-e only; deleted after use.
-name: probe-s2-retest
+# THROWAWAY probe (Engineer 2026-12-05). Branch probe/s2-keepawake only; delete after use.
+name: probe-s2-keepawake
 on:
   push:
-    branches: [probe/s2-retest-a-e]
+    branches: [probe/s2-keepawake]
 permissions:
   contents: read
 jobs:
@@ -17,12 +17,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Build old (0da1ebd) and fix (703a3f7)
+      - name: Build Debug and Release of 1df7c57
         run: |
-          for pair in old:0da1ebd1e31d2fc88b49900d28f0c7abe597637e fix:703a3f74d7f716f25ecc3692d6c335bb0d34f4c2; do
-            n=${pair%%:*}; sha=${pair#*:}
+          sha=1df7c57ef1c8d53c132b3294204462eb2b76fe25
+          for n in debug release; do
             mkdir -p /tmp/$n && git archive $sha | tar -x -C /tmp/$n
-            (cd /tmp/$n && SIGNING_IDENTITY=- ./Scripts/build-app.sh >/tmp/build-$n.log 2>&1) || { tail -50 /tmp/build-$n.log; exit 1; }
+            (cd /tmp/$n && CONFIGURATION=$n SIGNING_IDENTITY=- ./Scripts/build-app.sh >/tmp/build-$n.log 2>&1) || { tail -50 /tmp/build-$n.log; exit 1; }
             echo "$n built: $(ls "/tmp/$n/dist")"
           done
       - name: Probe
