@@ -39,6 +39,11 @@ struct RecoveryHelpSection: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
+            Text(verbatim: KeepAwakePolicy.helpText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
             if isExpanded {
                 expandedContent
                     .padding(.top, 6)

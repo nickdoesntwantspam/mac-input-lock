@@ -20,10 +20,15 @@ jobs:
       - name: Build app
         env:
           SIGNING_IDENTITY: "-"
+          # Test builds only: 0.0.0 (build <CI run number>) + commit, so builds are distinguishable.
+          # Release builds come from release.yml on a v* tag and are unaffected.
+          BUILD_NUMBER: ${{ github.run_number }}
+          MIL_BUILD_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: ./Scripts/build-app.sh
       - name: Verify bundle
         run: |
           plutil -lint "dist/Mac Input Lock.app/Contents/Info.plist"
+          echo "Version: $(plutil -extract CFBundleShortVersionString raw -o - "dist/Mac Input Lock.app/Contents/Info.plist") build $(plutil -extract CFBundleVersion raw -o - "dist/Mac Input Lock.app/Contents/Info.plist") commit $(plutil -extract MILBuildCommit raw -o - "dist/Mac Input Lock.app/Contents/Info.plist")"
           codesign --verify --deep --strict "dist/Mac Input Lock.app"
       - name: Check Debug hook is absent from Release binary
         run: |
@@ -32,7 +37,7 @@ jobs:
             echo "::error::Release binary missing or empty: $binary"
             exit 1
           fi
-          if strings "$binary" | grep -q MIL_DEBUG_BLOCK_MAIN_AFTER_LOCK_SECONDS; then
+          if strings "$binary" | grep -q -e MIL_DEBUG -e debug.simulateWillSleep; then
             echo "::error::Debug hook string found in Release binary"
             exit 1
           fi

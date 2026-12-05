@@ -26,8 +26,29 @@ final class AppModel {
     private var transitionTask: Task<Void, Never>?
     private var lockGeneration = 0
     @ObservationIgnored private var inputSourceObserver: NSObjectProtocol?
+    @ObservationIgnored private var systemLockGuard: SystemLockGuard?
+    @ObservationIgnored private let keepAwake: KeepAwakeController
+    @ObservationIgnored private var debugSimulatedSleepObserver: NSObjectProtocol?
+    @ObservationIgnored private let accessibilityGranted: @MainActor () -> Bool
+    @ObservationIgnored private let requestAccessibility: @MainActor () -> Void
+    /// Why the last lock or countdown ended because of the system (UX notice). In memory only:
+    /// never persisted, so a relaunch never shows it. The first trigger wins.
+    private(set) var lastSystemRelease: SystemRelease?
+    /// Set once a window or menu has displayed the notice; closing that surface clears it.
+    @ObservationIgnored private var systemReleaseNoticeShown = false
 
-    var state: State = .idle
+    var state: State = .idle {
+        didSet {
+            // Keep the display awake only while input is blocked (new in S2; 1.3.2 held no
+            // assertion), capped by KeepAwakePolicy. Every unlock path leaves .locked, so
+            // every path releases the assertion; a new lock resets the cap.
+            if state == .locked, oldValue != .locked {
+                keepAwake.lockBegan()
+            } else if state != .locked, oldValue == .locked {
+                keepAwake.lockEnded()
+            }
+        }
+    }
     var sequenceText: String
     private(set) var keyboardLayout: KeyboardLayout?
     private(set) var storedSequence: String?
@@ -47,8 +68,23 @@ final class AppModel {
         defaults: UserDefaults = .standard,
         hotKey: GlobalHotKey = GlobalHotKey(),
         layoutProvider: @escaping @MainActor () -> KeyboardLayout? = { KeyboardLayout.current() },
-        observesInputSourceChanges: Bool = true
+        observesInputSourceChanges: Bool = true,
+        observesSystemLockEvents: Bool = true,
+        displaySleepAssertion: DisplaySleepAssertion = IOPMDisplaySleepAssertion(),
+        powerSource: PowerSourceMonitoring = IOPowerSourceMonitor(),
+        keepAwakeScheduler: KeepAwakeScheduling = MainRunLoopKeepAwakeScheduler(),
+        keepAwakePolicy: KeepAwakePolicy = .current(),
+        accessibilityGranted: @escaping @MainActor () -> Bool = { AccessibilityPermission.isGranted },
+        requestAccessibility: @escaping @MainActor () -> Void = { AccessibilityPermission.request() }
     ) {
+        self.keepAwake = KeepAwakeController(
+            assertion: displaySleepAssertion,
+            powerSource: powerSource,
+            scheduler: keepAwakeScheduler,
+            policy: keepAwakePolicy
+        )
+        self.accessibilityGranted = accessibilityGranted
+        self.requestAccessibility = requestAccessibility
         self.blocker = blocker
         self.defaults = defaults
         self.hotKey = hotKey
@@ -63,6 +99,24 @@ final class AppModel {
         hotKey.onPress = { [weak self] in
             self?.toggleInstantLock()
         }
+        if observesSystemLockEvents {
+            systemLockGuard = SystemLockGuard { [weak self] trigger in
+                self?.releaseForSystemEvent(trigger)
+            }
+        }
+        #if DEBUG
+        if observesSystemLockEvents, DebugHooks.simulatedSleepEnabled() {
+            debugSimulatedSleepObserver = DistributedNotificationCenter.default().addObserver(
+                forName: DebugHooks.simulatedSleepNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.releaseForSystemEvent(.willSleep)
+                }
+            }
+        }
+        #endif
         if observesInputSourceChanges {
             inputSourceObserver = DistributedNotificationCenter.default().addObserver(
                 forName: KeyboardLayout.selectedInputSourceChangedNotification,
@@ -127,6 +181,7 @@ final class AppModel {
 
     func start() {
         transitionTask?.cancel()
+        clearSystemReleaseNotice()
         do {
             let (sequence, layout) = try preparedSequence()
             state = .arming(secondsRemaining: 5)
@@ -165,6 +220,7 @@ final class AppModel {
         case .idle, .arming, .restored, .error:
             transitionTask?.cancel()
             transitionTask = nil
+            clearSystemReleaseNotice()
             do {
                 let (sequence, layout) = try preparedSequence()
                 activate(sequence: sequence, layout: layout)
@@ -174,9 +230,80 @@ final class AppModel {
         }
     }
 
+    /// Bug E: explicit sleep / lid close, screen lock, user switch and power-off end the lock
+    /// (or cancel the countdown) so the lock screen can always be typed into. Idle display
+    /// sleep and the screen saver can't happen while locked (display assertion) and are not
+    /// triggers. Never re-locks afterwards.
+    func releaseForSystemEvent(_ trigger: SystemReleaseTrigger) {
+        let wasLocked: Bool
+        switch state {
+        case .locked:
+            wasLocked = true
+            lockGeneration += 1
+            blocker.stop()
+            transitionTask?.cancel()
+            transitionTask = nil
+            state = .idle
+        case .arming:
+            wasLocked = false
+            cancelArming()
+        case .idle, .restored, .error:
+            // Belt and braces: the tap must never outlive a lock. Later triggers of the same
+            // sequence (lid close: willSleep, then screenIsLocked) never overwrite the first.
+            blocker.stop()
+            MILLog.lock.notice("system event \(trigger.rawValue, privacy: .public) while not locked: no change")
+            return
+        }
+        MILLog.lock.notice("system event \(trigger.rawValue, privacy: .public) ended the \(wasLocked ? "lock" : "countdown", privacy: .public)")
+        if lastSystemRelease == nil, let group = trigger.noticeGroup {
+            lastSystemRelease = SystemRelease(group: group, wasLocked: wasLocked)
+            systemReleaseNoticeShown = false
+        }
+    }
+
+    /// A window or menu is showing the status header. Call while it's visible.
+    func systemReleaseNoticeDisplayed() {
+        guard state == .idle, lastSystemRelease != nil else { return }
+        systemReleaseNoticeShown = true
+    }
+
+    /// The window or menu closed. Clears the notice only if it was shown.
+    func systemReleaseNoticeSurfaceClosed() {
+        guard systemReleaseNoticeShown else { return }
+        clearSystemReleaseNotice()
+    }
+
+    /// The notice is shown only while idle.
+    var visibleSystemRelease: SystemRelease? {
+        state == .idle ? lastSystemRelease : nil
+    }
+
+    private func clearSystemReleaseNotice() {
+        lastSystemRelease = nil
+        systemReleaseNoticeShown = false
+    }
+
+    /// applicationWillTerminate: never leave the tap or the display assertion behind.
+    func prepareForTermination() {
+        transitionTask?.cancel()
+        transitionTask = nil
+        blocker.stop()
+        keepAwake.lockEnded()
+    }
+
+    /// Why the display assertion was handed back during the current lock (tests, diagnostics).
+    var keepAwakeReleaseReason: KeepAwakeController.ReleaseReason? {
+        keepAwake.releaseReason
+    }
+
+    /// Test seam for the cap timer and power-source changes.
+    var keepAwakeController: KeepAwakeController {
+        keepAwake
+    }
+
     /// Re-validates against the layout active now (lock-time check, §3 and D6). An invalid
     /// value never locks and never touches defaults (Decision 3).
-    private func preparedSequence() throws -> (UnlockSequence, KeyboardLayout?) {
+    func preparedSequence() throws -> (UnlockSequence, KeyboardLayout?) {
         refreshKeyboardLayout()
         if let issue = sequenceValidation.issue {
             throw PreparationError.sequenceNeedsReset(SequenceResetPrompt(
@@ -186,10 +313,13 @@ final class AppModel {
             ))
         }
         let sequence = try UnlockSequence(sequenceText, typeable: typeableCharacters)
-        guard AccessibilityPermission.isGranted else {
-            AccessibilityPermission.request()
+        guard accessibilityGranted() else {
+            requestAccessibility()
             throw PreparationError.accessibilityRequired
         }
+        // Bug A: if this launch started untrusted, the global hotkey monitor is dead until it
+        // is re-installed. Do it now, without waiting for the 1 s trust poll.
+        hotKey.reinstallIfTrustArrived()
         saveSequence()
         return (sequence, keyboardLayout)
     }

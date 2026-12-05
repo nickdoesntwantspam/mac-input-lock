@@ -25,6 +25,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        statusBarController?.prepareForTermination()
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         statusBarController?.showControlsForReopen()
         return true
@@ -32,7 +36,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @MainActor
-private final class StatusBarController: NSObject {
+private final class StatusBarController: NSObject, NSPopoverDelegate {
     private let model: AppModel
     private let preferences: AppPreferences
     private let updater: AppUpdater
@@ -64,6 +68,7 @@ private final class StatusBarController: NSObject {
 
         popover.behavior = .transient
         popover.animates = true
+        popover.delegate = self
         popover.contentViewController = NSHostingController(
             rootView: LockMenu(model: model, preferences: preferences, updater: updater) { [weak popover] in
                 popover?.performClose(nil)
@@ -96,6 +101,27 @@ private final class StatusBarController: NSObject {
             AppPresentationPolicy.launchAction(statusItemIsSafelyVisible: isVisible),
             statusItemFrame: frame
         )
+    }
+
+    func prepareForTermination() {
+        model.prepareForTermination()
+    }
+
+    // The system-release notice clears once the menu or window that showed it closes.
+    func popoverDidShow(_ notification: Notification) {
+        model.systemReleaseNoticeDisplayed()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        model.systemReleaseNoticeSurfaceClosed()
+    }
+
+    @objc private func controlWindowWillClose(_ notification: Notification) {
+        model.systemReleaseNoticeSurfaceClosed()
+    }
+
+    private var noticeSurfaceIsVisible: Bool {
+        popover.isShown || (controlWindow?.isVisible ?? false)
     }
 
     func showControlsForReopen() {
@@ -159,6 +185,7 @@ private final class StatusBarController: NSObject {
             )
             NSApp.activate(ignoringOtherApps: true)
             controlWindow.makeKeyAndOrderFront(nil)
+            model.systemReleaseNoticeDisplayed()
             return
         }
 
@@ -180,8 +207,15 @@ private final class StatusBarController: NSObject {
         )
         window.center()
         controlWindow = window
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(controlWindowWillClose),
+            name: NSWindow.willCloseNotification,
+            object: window
+        )
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        model.systemReleaseNoticeDisplayed()
     }
 
     private func scheduleUpdateConsentIfNeeded() {
@@ -298,7 +332,11 @@ private final class StatusBarController: NSObject {
     private func observeState() {
         withObservationTracking {
             let state = model.state
-            updateStatusItem(for: state)
+            let notice = model.visibleSystemRelease
+            updateStatusItem(for: state, notice: notice)
+            if notice != nil, noticeSurfaceIsVisible {
+                model.systemReleaseNoticeDisplayed()
+            }
             updater.stateDidChange(to: state)
             if let lastObservedState,
                let feedback = InputFeedbackPolicy.feedback(
@@ -316,14 +354,15 @@ private final class StatusBarController: NSObject {
         }
     }
 
-    private func updateStatusItem(for state: AppModel.State) {
+    private func updateStatusItem(for state: AppModel.State, notice: SystemRelease?) {
         guard let button = statusItem.button else { return }
         let symbol: String
         let label: String
         switch state {
         case .idle, .error:
+            // No badge: the icon stays the normal unlocked one; only the label changes.
             symbol = "lock.open"
-            label = "Mac Input Lock"
+            label = notice.map(SystemReleaseNoticeCopy.statusItemLabel(for:)) ?? "Mac Input Lock"
         case .arming:
             symbol = "timer"
             label = "Mac Input Lock: locking soon"
@@ -726,11 +765,14 @@ private struct LockMenu: View {
     }
 
     private var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development"
+        BuildInfo.displayVersion(info: Bundle.main.infoDictionary ?? [:])
     }
 
     private var statusTitle: String {
-        switch model.state {
+        if let notice = model.visibleSystemRelease {
+            return SystemReleaseNoticeCopy.title(for: notice)
+        }
+        return switch model.state {
         case .idle: "Mac Input Lock"
         case .arming: "Get ready"
         case .locked: "Input is locked"
@@ -740,7 +782,10 @@ private struct LockMenu: View {
     }
 
     private var statusDetail: String {
-        switch model.state {
+        if let notice = model.visibleSystemRelease {
+            return SystemReleaseNoticeCopy.detail(for: notice)
+        }
+        return switch model.state {
         case .idle:
             "Blocks keyboard, mouse, and trackpad input"
         case .arming:
@@ -755,7 +800,10 @@ private struct LockMenu: View {
     }
 
     private var statusIcon: String {
-        switch model.state {
+        if let notice = model.visibleSystemRelease {
+            return SystemReleaseNoticeCopy.headerIcon(for: notice)
+        }
+        return switch model.state {
         case .idle: "lock.open"
         case .arming: "timer"
         case .locked: "lock.fill"
@@ -765,7 +813,10 @@ private struct LockMenu: View {
     }
 
     private var statusColor: Color {
-        switch model.state {
+        if let notice = model.visibleSystemRelease {
+            return notice.wasLocked ? .green : .secondary
+        }
+        return switch model.state {
         case .idle: .secondary
         case .arming: .orange
         case .locked: .green
