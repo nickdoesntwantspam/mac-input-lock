@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -26,4 +26,6 @@ jobs:
             echo "$n built: $(ls "/tmp/$n/dist")"
           done
       - name: Probe
+        env:
+          PROBE_APPS: none
         run: bash .github/probe/probe.sh

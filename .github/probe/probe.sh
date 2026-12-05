@@ -79,7 +79,7 @@ wait
 cat /tmp/ts.log
 grep -c "TSPROBE key=2" /tmp/ts.log | xargs -I{} echo "tsprobe chord events seen: {}"
 
-for NAME in old fix; do
+for NAME in ${PROBE_APPS:-old fix}; do
   APP="/tmp/$NAME/dist/Mac Input Lock.app"; BIN="$APP/Contents/MacOS/MacInputLock"
   BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")
   echo "===== $NAME: A1 launch untrusted, grant after launch, chord while app inactive ====="
@@ -117,12 +117,16 @@ done
 echo "===== SUMMARY ====="
 cat /tmp/results.txt
 
-echo "===== late-grant mechanism probe ====="
+
+echo "===== late-grant mechanism probe (app bundle via open) ====="
 cat > /tmp/late.swift <<'SWIFT'
 import AppKit
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-func p(_ s: String) { print("LATE t=\(String(format: "%.1f", ProcessInfo.processInfo.systemUptime)) \(s)"); fflush(stdout) }
+let logURL = URL(fileURLWithPath: "/tmp/late.log")
+FileManager.default.createFile(atPath: logURL.path, contents: nil)
+let fh = try! FileHandle(forWritingTo: logURL)
+func p(_ s: String) { fh.seekToEndOfFile(); fh.write("LATE t=\(String(format: "%.1f", ProcessInfo.processInfo.systemUptime)) \(s)\n".data(using: .utf8)!) }
 p("start trusted=\(AXIsProcessTrusted())")
 _ = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { e in p("ORIG-monitor key=\(e.keyCode)") }
 var last = AXIsProcessTrusted(); var re: Any?
@@ -134,16 +138,20 @@ Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
 DispatchQueue.main.asyncAfter(deadline: .now() + 14) { p("end trusted=\(AXIsProcessTrusted())"); exit(0) }
 app.run()
 SWIFT
-swiftc -O /tmp/late.swift -o /tmp/late
+L=/tmp/LateProbe.app; mkdir -p $L/Contents/MacOS
+swiftc -O /tmp/late.swift -o $L/Contents/MacOS/LateProbe
+cat > $L/Contents/Info.plist <<'PL'
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.lateprobe</string><key>CFBundleExecutable</key><string>LateProbe</string><key>CFBundlePackageType</key><string>APPL</string><key>LSUIElement</key><true/></dict></plist>
+PL
+codesign -s - --force $L
 for variant in sqlite-only sqlite-plus-tccd-restart; do
   echo "--- variant $variant"
-  revoke /tmp/late
-  /tmp/late > /tmp/late.log 2>&1 &
-  sleep 3; grant /tmp/late
+  revoke $L/Contents/MacOS/LateProbe com.example.lateprobe
+  open $L; sleep 3; grant $L/Contents/MacOS/LateProbe com.example.lateprobe
   [[ $variant == sqlite-plus-tccd-restart ]] && { sudo killall tccd; killall tccd 2>/dev/null; }
   sleep 4
-  /tmp/postkey $KEY_D $FLAG_COC; sleep 1
-  wait; cat /tmp/late.log
+  osascript -e 'tell application "Finder" to activate' >/dev/null 2>&1; sleep 1
+  /tmp/postkey $KEY_D $FLAG_COC; sleep 9
+  cat /tmp/late.log
 done
-echo "--- fix app log lines"
-log show --last 15m --style compact --predicate 'process == "MacInputLock"' 2>/dev/null | grep -i "re-installed\|RegisterEventHotKey" | head
