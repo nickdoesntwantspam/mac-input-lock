@@ -26,6 +26,12 @@ final class InputBlocker: @unchecked Sendable {
     private var layout: KeyboardLayout?
     private var resources: TapResources?
     private var onRelease: ReleaseHandler?
+    /// Read on the tap thread for each key-down while locked. Injectable for tests.
+    private let sessionStateProvider: @Sendable () -> SessionInputState
+
+    init(sessionStateProvider: @escaping @Sendable () -> SessionInputState = { SessionInputState.current() }) {
+        self.sessionStateProvider = sessionStateProvider
+    }
 
     var isRunning: Bool {
         lock.withLock { resources != nil }
@@ -146,6 +152,13 @@ final class InputBlocker: @unchecked Sendable {
         }
 
         if type == .keyDown {
+            // Bug E backstop: never block keys at the lock screen / loginwindow, even if the
+            // sleep or screen-lock notification never reached main (for example main is busy).
+            if sessionStateProvider().requiresRelease {
+                releaseFromCallback()
+                return Unmanaged.passUnretained(event)
+            }
+
             let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
 
             // ⌃⌥⌘D is checked before sequence matching, so its Option never reaches the matcher.

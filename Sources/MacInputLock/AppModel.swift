@@ -26,6 +26,9 @@ final class AppModel {
     private var transitionTask: Task<Void, Never>?
     private var lockGeneration = 0
     @ObservationIgnored private var inputSourceObserver: NSObjectProtocol?
+    @ObservationIgnored private var systemLockGuard: SystemLockGuard?
+    /// The last system event that released the lock, for tests and diagnostics.
+    private(set) var lastSystemRelease: SystemReleaseTrigger?
 
     var state: State = .idle
     var sequenceText: String
@@ -47,7 +50,8 @@ final class AppModel {
         defaults: UserDefaults = .standard,
         hotKey: GlobalHotKey = GlobalHotKey(),
         layoutProvider: @escaping @MainActor () -> KeyboardLayout? = { KeyboardLayout.current() },
-        observesInputSourceChanges: Bool = true
+        observesInputSourceChanges: Bool = true,
+        observesSystemLockEvents: Bool = true
     ) {
         self.blocker = blocker
         self.defaults = defaults
@@ -62,6 +66,11 @@ final class AppModel {
         keyboardLayout = layoutProvider()
         hotKey.onPress = { [weak self] in
             self?.toggleInstantLock()
+        }
+        if observesSystemLockEvents {
+            systemLockGuard = SystemLockGuard { [weak self] trigger in
+                self?.releaseForSystemEvent(trigger)
+            }
         }
         if observesInputSourceChanges {
             inputSourceObserver = DistributedNotificationCenter.default().addObserver(
@@ -171,6 +180,26 @@ final class AppModel {
             } catch {
                 handlePreparationFailure(error)
             }
+        }
+    }
+
+    /// Bug E: sleep, display sleep, screen saver, screen lock, fast user switch and power-off
+    /// all end the lock (or cancel arming) so the lock screen can always be typed into.
+    func releaseForSystemEvent(_ trigger: SystemReleaseTrigger) {
+        switch state {
+        case .locked:
+            lastSystemRelease = trigger
+            lockGeneration += 1
+            blocker.stop()
+            transitionTask?.cancel()
+            transitionTask = nil
+            state = .idle
+        case .arming:
+            lastSystemRelease = trigger
+            cancelArming()
+        case .idle, .restored, .error:
+            // Belt and braces: the tap must never outlive a lock.
+            blocker.stop()
         }
     }
 

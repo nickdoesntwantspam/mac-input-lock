@@ -313,9 +313,16 @@ enum CapsLockNormalizer {
 enum HotKeyPressFilter {
     static let maximumAge: TimeInterval = 1
 
+    /// Ages outside 0...this are a clock-domain mismatch (for example a global-monitor event
+    /// stamped on a clock that kept running during sleep), not a queued press.
+    static let maximumPlausibleAge: TimeInterval = 30
+
     static func shouldHandle(isRepeat: Bool, eventTimestamp: TimeInterval, now: TimeInterval) -> Bool {
         guard !isRepeat else { return false }
-        return now - eventTimestamp <= maximumAge
+        let age = now - eventTimestamp
+        // S2 retest bug A: never drop a fresh press because the two clocks disagree.
+        guard age >= 0, age <= maximumPlausibleAge else { return true }
+        return age <= maximumAge
     }
 }
 
