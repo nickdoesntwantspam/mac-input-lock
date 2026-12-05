@@ -1,0 +1,29 @@
+# THROWAWAY probe (Engineer 2026-12-04). Branch probe/s2-retest-a-e only; deleted after use.
+name: probe-s2-retest
+on:
+  push:
+    branches: [probe/s2-retest-a-e]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build old (0da1ebd) and fix (784e281)
+        run: |
+          for pair in old:0da1ebd1e31d2fc88b49900d28f0c7abe597637e fix:784e281a735396eb1f285c2ccbad6a4d719def1f; do
+            n=${pair%%:*}; sha=${pair#*:}
+            mkdir -p /tmp/$n && git archive $sha | tar -x -C /tmp/$n
+            (cd /tmp/$n && SIGNING_IDENTITY=- ./Scripts/build-app.sh >/tmp/build-$n.log 2>&1) || { tail -50 /tmp/build-$n.log; exit 1; }
+            echo "$n built: $(ls "/tmp/$n/dist")"
+          done
+      - name: Probe
+        run: bash .github/probe/probe.sh
