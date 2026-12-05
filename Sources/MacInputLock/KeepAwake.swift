@@ -90,7 +90,7 @@ final class IOPowerSourceMonitor: PowerSourceMonitoring {
     /// Rounded to the nearest percent (half away from zero). An unreadable reading
     /// (maximum <= 0) returns nil; KeepAwakePolicy.shouldRelease then leaves the
     /// assertion held (the fail-safe).
-    static func batteryPercent(current: Int, maximum: Int) -> Int? {
+    nonisolated static func batteryPercent(current: Int, maximum: Int) -> Int? {
         guard maximum > 0 else { return nil }
         return Int((Double(current) * 100.0 / Double(maximum)).rounded(.toNearestOrAwayFromZero))
     }
