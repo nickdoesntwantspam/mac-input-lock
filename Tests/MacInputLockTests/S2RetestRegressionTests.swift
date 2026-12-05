@@ -155,8 +155,11 @@ final class S2RetestRegressionTests: XCTestCase {
 
     // MARK: - Tap backstop (InputBlocker.handle with an injected session state)
 
-    private func keyDown() -> CGEvent {
-        CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
+    /// True when the tap would pass a key-down through, false when it would block it.
+    /// Compared to nil inside the event's lifetime (the result is an unretained reference).
+    private func passesKeyDown(_ blocker: InputBlocker) -> Bool {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
+        return withExtendedLifetime(event) { blocker.handle(type: .keyDown, event: event) != nil }
     }
 
     func testBackstopPassesKeysThroughWhenSessionIsLocked() {
@@ -164,7 +167,7 @@ final class S2RetestRegressionTests: XCTestCase {
         snapshot.screenIsLocked = true
         let state = snapshot
         let blocker = InputBlocker(sessionStateProvider: { state })
-        XCTAssertNotNil(blocker.handle(type: .keyDown, event: keyDown()), "lock screen: the key must pass through")
+        XCTAssertTrue(passesKeyDown(blocker), "lock screen: the key must pass through")
     }
 
     func testBackstopPassesKeysThroughWhenUserSwitchedOut() {
@@ -172,7 +175,7 @@ final class S2RetestRegressionTests: XCTestCase {
         snapshot.onConsole = false
         let state = snapshot
         let blocker = InputBlocker(sessionStateProvider: { state })
-        XCTAssertNotNil(blocker.handle(type: .keyDown, event: keyDown()))
+        XCTAssertTrue(passesKeyDown(blocker))
     }
 
     func testBackstopKeepsBlockingWithStaleLoginWindowSecureInput() {
@@ -180,13 +183,13 @@ final class S2RetestRegressionTests: XCTestCase {
         snapshot.secureInputOwnerIsLoginWindow = true
         let state = snapshot
         let blocker = InputBlocker(sessionStateProvider: { state })
-        XCTAssertNil(blocker.handle(type: .keyDown, event: keyDown()), "stale loginwindow Secure Input alone must not release")
+        XCTAssertFalse(passesKeyDown(blocker), "stale loginwindow Secure Input alone must not release")
     }
 
     func testBackstopKeepsBlockingAnAppPasswordField() {
         // Secure Input owned by an ordinary app; session unlocked (S2 test D).
         let blocker = InputBlocker(sessionStateProvider: { .unlockedDesktop })
-        XCTAssertNil(blocker.handle(type: .keyDown, event: keyDown()))
+        XCTAssertFalse(passesKeyDown(blocker))
     }
 
     func testLoginWindowPathMatchIsExact() {
