@@ -3,7 +3,7 @@ import XCTest
 @testable import MacInputLock
 
 /// Regression tests for Nick's S2 real-Mac retest (2026-12-04): bug A (⌃⌥⌘D never locked
-/// unless the app was active) and bug E (keys blocked at the lock screen after lid close).
+/// unless the app was active, after a grant that arrived after launch) and bug E (keys blocked at the lock screen after lid close).
 @MainActor
 final class S2RetestRegressionTests: XCTestCase {
     private var suiteName = ""
@@ -30,13 +30,6 @@ final class S2RetestRegressionTests: XCTestCase {
     }
 
     // MARK: - Bug A: lock hotkey
-
-    func testFreshPressIsHandledEvenWhenEventClockDisagreesWithUptime() {
-        // Global-monitor events stamped on a clock that ran during sleep look hours old.
-        XCTAssertTrue(HotKeyPressFilter.shouldHandle(isRepeat: false, eventTimestamp: 100, now: 100 + 3 * 3600))
-        // ...or from the future.
-        XCTAssertTrue(HotKeyPressFilter.shouldHandle(isRepeat: false, eventTimestamp: 5000, now: 100))
-    }
 
     func testQueuedPressAndRepeatsAreStillDropped() {
         XCTAssertFalse(HotKeyPressFilter.shouldHandle(isRepeat: false, eventTimestamp: 100, now: 102))

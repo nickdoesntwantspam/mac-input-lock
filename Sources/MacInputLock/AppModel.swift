@@ -219,6 +219,9 @@ final class AppModel {
             AccessibilityPermission.request()
             throw PreparationError.accessibilityRequired
         }
+        // Bug A: if this launch started untrusted, the global hotkey monitor is dead until it
+        // is re-installed. Do it now, without waiting for the 1 s trust poll.
+        hotKey.reinstallIfTrustArrived()
         saveSequence()
         return (sequence, keyboardLayout)
     }
