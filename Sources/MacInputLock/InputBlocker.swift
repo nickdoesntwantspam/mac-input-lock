@@ -143,7 +143,8 @@ final class InputBlocker: @unchecked Sendable {
         CFRunLoopRun()
     }
 
-    fileprivate func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+    /// Internal (not private) so tests can drive the backstop decision without a real tap.
+    func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let tap = lock.withLock({ resources?.tap }) {
                 CGEvent.tapEnable(tap: tap, enable: true)
@@ -152,8 +153,8 @@ final class InputBlocker: @unchecked Sendable {
         }
 
         if type == .keyDown {
-            // Bug E backstop: never block keys at the lock screen / loginwindow, even if the
-            // sleep or screen-lock notification never reached main (for example main is busy).
+            // Bug E backstop: never block keys when the session is locked or switched out, even
+            // if the sleep or screen-lock notification never reached main (main is busy).
             if sessionStateProvider().requiresRelease {
                 releaseFromCallback()
                 return Unmanaged.passUnretained(event)

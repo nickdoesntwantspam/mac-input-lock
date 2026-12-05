@@ -90,6 +90,10 @@ swift "$project_dir/Scripts/create-dmg-background.swift" \
 chmod 644 "$build_app_dir/Contents/Resources/Sparkle-LICENSE.txt"
 plutil -replace CFBundleShortVersionString -string "$version" "$build_app_dir/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$build_number" "$build_app_dir/Contents/Info.plist"
+# CI test builds only (release.sh never sets this): record the commit so builds are distinguishable.
+if [ -n "${MIL_BUILD_COMMIT:-}" ]; then
+    plutil -replace MILBuildCommit -string "$MIL_BUILD_COMMIT" "$build_app_dir/Contents/Info.plist"
+fi
 
 strip_disallowed_xattrs "$build_app_dir"
 if [ "$signing_identity" = "-" ]; then

@@ -1,31 +1,59 @@
 import AppKit
+import CoreGraphics
 import XCTest
 @testable import MacInputLock
 
+private final class FakeDisplaySleepAssertion: DisplaySleepAssertion {
+    private(set) var isHeld = false
+    private(set) var createCount = 0
+    private(set) var releaseCount = 0
+
+    func acquire() {
+        guard !isHeld else { return }
+        isHeld = true
+        createCount += 1
+    }
+
+    func release() {
+        guard isHeld else { return }
+        isHeld = false
+        releaseCount += 1
+    }
+}
+
 /// Regression tests for Nick's S2 real-Mac retest (2026-12-04): bug A (⌃⌥⌘D never locked
-/// unless the app was active, after a grant that arrived after launch) and bug E (keys blocked at the lock screen after lid close).
+/// unless the app was active, after a grant that arrived after launch), bug E (keys blocked at
+/// the lock screen after lid close), the display-awake assertion and UX's release notice.
 @MainActor
 final class S2RetestRegressionTests: XCTestCase {
     private var suiteName = ""
     private var defaults: UserDefaults!
+    private var assertion: FakeDisplaySleepAssertion!
 
     override func setUp() async throws {
         suiteName = "MacInputLockTests.S2Retest.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)
+        assertion = FakeDisplaySleepAssertion()
     }
 
     override func tearDown() async throws {
         defaults.removePersistentDomain(forName: suiteName)
     }
 
-    private func makeModel() -> AppModel {
+    private func makeModel(
+        hotKey: GlobalHotKey = GlobalHotKey(startsMonitoring: false),
+        accessibilityGranted: Bool = false
+    ) -> AppModel {
         AppModel(
             blocker: InputBlocker(),
             defaults: defaults,
-            hotKey: GlobalHotKey(startsMonitoring: false),
+            hotKey: hotKey,
             layoutProvider: { nil },
             observesInputSourceChanges: false,
-            observesSystemLockEvents: false
+            observesSystemLockEvents: false,
+            displaySleepAssertion: assertion,
+            accessibilityGranted: { accessibilityGranted },
+            requestAccessibility: {}
         )
     }
 
@@ -56,9 +84,30 @@ final class S2RetestRegressionTests: XCTestCase {
         XCTAssertFalse(hotKey.isWaitingForTrust)
     }
 
-    // MARK: - Bug E: sleep / lock screen
+    func testLockPathReinstallsMonitorsOnceAccessibilityPasses() throws {
+        var trusted = false
+        let hotKey = GlobalHotKey(startsMonitoring: true, isTrusted: { trusted })
+        defer { hotKey.stop() }
+        let model = makeModel(hotKey: hotKey, accessibilityGranted: true)
+        XCTAssertTrue(hotKey.isWaitingForTrust)
 
-    func testEverySystemTriggerHasAnObservedNotification() {
+        trusted = true
+        _ = try model.preparedSequence()
+        XCTAssertFalse(hotKey.isWaitingForTrust, "a lock that passes the Accessibility check re-installs the monitors")
+    }
+
+    func testLockPathWithoutAccessibilityLeavesMonitorsWaiting() {
+        let hotKey = GlobalHotKey(startsMonitoring: true, isTrusted: { false })
+        defer { hotKey.stop() }
+        let model = makeModel(hotKey: hotKey, accessibilityGranted: false)
+        XCTAssertThrowsError(try model.preparedSequence())
+        XCTAssertTrue(hotKey.isWaitingForTrust)
+    }
+
+    // MARK: - Bug E: triggers
+
+    func testTriggersAreSleepScreenLockUserSwitchAndPowerOffOnly() {
+        XCTAssertEqual(Set(SystemReleaseTrigger.allCases), [.willSleep, .screenIsLocked, .sessionDidResignActive, .willPowerOff])
         for trigger in SystemReleaseTrigger.allCases {
             XCTAssertTrue(
                 (trigger.workspaceNotification != nil) != (trigger.distributedNotification != nil),
@@ -66,9 +115,8 @@ final class S2RetestRegressionTests: XCTestCase {
             )
         }
         XCTAssertEqual(SystemReleaseTrigger.willSleep.workspaceNotification, NSWorkspace.willSleepNotification)
-        XCTAssertEqual(SystemReleaseTrigger.screensDidSleep.workspaceNotification, NSWorkspace.screensDidSleepNotification)
         XCTAssertEqual(SystemReleaseTrigger.sessionDidResignActive.workspaceNotification, NSWorkspace.sessionDidResignActiveNotification)
-        XCTAssertEqual(SystemReleaseTrigger.screensaverDidStart.distributedNotification?.rawValue, "com.apple.screensaver.didstart")
+        XCTAssertEqual(SystemReleaseTrigger.willPowerOff.workspaceNotification, NSWorkspace.willPowerOffNotification)
         XCTAssertEqual(SystemReleaseTrigger.screenIsLocked.distributedNotification?.rawValue, "com.apple.screenIsLocked")
     }
 
@@ -78,7 +126,6 @@ final class S2RetestRegressionTests: XCTestCase {
             model.state = .locked
             model.releaseForSystemEvent(trigger)
             XCTAssertEqual(model.state, .idle, "\(trigger)")
-            XCTAssertEqual(model.lastSystemRelease, trigger)
         }
     }
 
@@ -89,7 +136,7 @@ final class S2RetestRegressionTests: XCTestCase {
         XCTAssertEqual(model.state, .idle)
     }
 
-    func testSystemTriggerWhileIdleIsHarmless() {
+    func testSystemTriggerWhileIdleIsHarmlessAndShowsNoNotice() {
         let model = makeModel()
         model.releaseForSystemEvent(.screenIsLocked)
         XCTAssertEqual(model.state, .idle)
@@ -101,42 +148,239 @@ final class S2RetestRegressionTests: XCTestCase {
         let guardObject = SystemLockGuard { received.append($0) }
         defer { guardObject.invalidate() }
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
-        XCTAssertEqual(received, [.willSleep, .sessionDidResignActive])
+        XCTAssertEqual(received, [.willSleep, .sessionDidResignActive], "display sleep alone is not a trigger")
     }
 
-    func testTapPassesKeysThroughAtLockScreenAndLoginWindow() {
-        var state = SessionInputState.unlockedDesktop
-        XCTAssertFalse(state.requiresRelease)
+    // MARK: - Tap backstop (InputBlocker.handle with an injected session state)
 
+    private func keyDown() -> CGEvent {
+        CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
+    }
+
+    func testBackstopPassesKeysThroughWhenSessionIsLocked() {
+        var state = SessionInputState.unlockedDesktop
         state.screenIsLocked = true
-        XCTAssertTrue(state.requiresRelease, "lock screen")
-
-        state = .unlockedDesktop
-        state.onConsole = false
-        XCTAssertTrue(state.requiresRelease, "fast user switch")
-
-        state = .unlockedDesktop
-        state.secureInputEnabled = true
-        state.secureInputOwnerIsLoginWindow = true
-        XCTAssertTrue(state.requiresRelease, "loginwindow owns Secure Input")
+        let blocker = InputBlocker(sessionStateProvider: { state })
+        XCTAssertNotNil(blocker.handle(type: .keyDown, event: keyDown()), "lock screen: the key must pass through")
     }
 
-    func testPasswordFieldInAnOrdinaryAppStaysBlocked() {
+    func testBackstopPassesKeysThroughWhenUserSwitchedOut() {
         var state = SessionInputState.unlockedDesktop
-        state.secureInputEnabled = true
-        state.secureInputOwnerIsLoginWindow = false
-        XCTAssertFalse(state.requiresRelease, "S2 test D: a locked Mac must not type into a password field")
+        state.onConsole = false
+        let blocker = InputBlocker(sessionStateProvider: { state })
+        XCTAssertNotNil(blocker.handle(type: .keyDown, event: keyDown()))
     }
 
-    func testLoginWindowPathDetection() {
+    func testBackstopKeepsBlockingWithStaleLoginWindowSecureInput() {
+        var state = SessionInputState.unlockedDesktop
+        state.secureInputOwnerIsLoginWindow = true
+        let blocker = InputBlocker(sessionStateProvider: { state })
+        XCTAssertNil(blocker.handle(type: .keyDown, event: keyDown()), "stale loginwindow Secure Input alone must not release")
+    }
+
+    func testBackstopKeepsBlockingAnAppPasswordField() {
+        // Secure Input owned by an ordinary app; session unlocked (S2 test D).
+        let blocker = InputBlocker(sessionStateProvider: { .unlockedDesktop })
+        XCTAssertNil(blocker.handle(type: .keyDown, event: keyDown()))
+    }
+
+    func testLoginWindowPathMatchIsExact() {
         XCTAssertTrue(SessionInputState.isLoginWindowPath("/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow"))
+        XCTAssertFalse(SessionInputState.isLoginWindowPath("/tmp/loginwindow"))
+        XCTAssertFalse(SessionInputState.isLoginWindowPath("/Applications/Fake.app/Contents/MacOS/loginwindow"))
         XCTAssertFalse(SessionInputState.isLoginWindowPath("/Applications/Safari.app/Contents/MacOS/Safari"))
     }
 
     func testCurrentSessionStateOnThisMachineDoesNotRequireRelease() {
-        // CI runner / dev Mac: signed in and unlocked.
-        let state = SessionInputState.current()
-        XCTAssertFalse(state.screenIsLocked)
+        XCTAssertFalse(SessionInputState.current().screenIsLocked)
+    }
+
+    // MARK: - Display sleep assertion
+
+    func testAssertionIsTakenOnLockWithoutDoubleCreate() {
+        let model = makeModel()
+        model.state = .locked
+        model.state = .locked
+        XCTAssertTrue(assertion.isHeld)
+        XCTAssertEqual(assertion.createCount, 1)
+    }
+
+    func testAssertionIsNotHeldWhileArmingOrIdle() {
+        let model = makeModel()
+        model.state = .arming(secondsRemaining: 5)
+        XCTAssertFalse(assertion.isHeld)
+        model.state = .idle
+        XCTAssertFalse(assertion.isHeld)
+    }
+
+    func testAssertionIsReleasedOnHotkeyUnlock() {
+        let model = makeModel()
+        model.state = .locked
+        model.toggleInstantLock()
+        XCTAssertEqual(model.state, .restored)
+        XCTAssertFalse(assertion.isHeld)
+        XCTAssertEqual(assertion.releaseCount, 1)
+    }
+
+    func testAssertionIsReleasedOnStop() {
+        let model = makeModel()
+        model.state = .locked
+        model.stop()
+        XCTAssertFalse(assertion.isHeld)
+    }
+
+    func testAssertionIsReleasedOnEverySystemTrigger() {
+        for trigger in SystemReleaseTrigger.allCases {
+            assertion = FakeDisplaySleepAssertion()
+            let model = makeModel()
+            model.state = .locked
+            model.releaseForSystemEvent(trigger)
+            XCTAssertFalse(assertion.isHeld, "\(trigger)")
+            XCTAssertEqual(assertion.releaseCount, 1)
+        }
+    }
+
+    func testAssertionIsReleasedOnTerminationAndTapRelease() {
+        let model = makeModel()
+        model.state = .locked
+        model.prepareForTermination()
+        XCTAssertFalse(assertion.isHeld)
+
+        assertion = FakeDisplaySleepAssertion()
+        let other = makeModel()
+        other.state = .locked
+        other.state = .restored // what the tap-thread release path sets
+        XCTAssertFalse(assertion.isHeld)
+        XCTAssertEqual(assertion.createCount, 1)
+        XCTAssertEqual(assertion.releaseCount, 1)
+    }
+
+    func testRealAssertionIsIdempotent() {
+        let real = IOPMDisplaySleepAssertion()
+        real.acquire()
+        let held = real.isHeld
+        real.acquire()
+        XCTAssertEqual(real.isHeld, held)
+        real.release()
+        real.release()
+        XCTAssertFalse(real.isHeld)
+    }
+
+    // MARK: - UX release notice
+
+    func testNoticeCopy() {
+        let cases: [(SystemRelease, String, String, String)] = [
+            (.init(group: .sleep, wasLocked: true), "Input restored", "Your Mac went to sleep, so the lock ended.", "Mac Input Lock: input restored because your Mac went to sleep"),
+            (.init(group: .screenLock, wasLocked: true), "Input restored", "Your screen locked, so the lock ended.", "Mac Input Lock: input restored because your screen locked"),
+            (.init(group: .userSwitch, wasLocked: true), "Input restored", "You switched users, so the lock ended.", "Mac Input Lock: input restored because you switched users"),
+            (.init(group: .sleep, wasLocked: false), "Lock canceled", "Your Mac went to sleep before the countdown finished.", "Mac Input Lock: lock canceled"),
+            (.init(group: .screenLock, wasLocked: false), "Lock canceled", "Your screen locked before the countdown finished.", "Mac Input Lock: lock canceled"),
+            (.init(group: .userSwitch, wasLocked: false), "Lock canceled", "You switched users before the countdown finished.", "Mac Input Lock: lock canceled"),
+        ]
+        for (release, title, detail, label) in cases {
+            XCTAssertEqual(SystemReleaseNoticeCopy.title(for: release), title)
+            XCTAssertEqual(SystemReleaseNoticeCopy.detail(for: release), detail)
+            XCTAssertEqual(SystemReleaseNoticeCopy.statusItemLabel(for: release), label)
+        }
+        XCTAssertEqual(SystemReleaseNoticeCopy.headerIcon(for: .init(group: .sleep, wasLocked: true)), "checkmark")
+        XCTAssertEqual(SystemReleaseNoticeCopy.headerIcon(for: .init(group: .sleep, wasLocked: false)), "lock.open")
+    }
+
+    func testTriggerGroups() {
+        XCTAssertEqual(SystemReleaseTrigger.willSleep.noticeGroup, .sleep)
+        XCTAssertEqual(SystemReleaseTrigger.screenIsLocked.noticeGroup, .screenLock)
+        XCTAssertEqual(SystemReleaseTrigger.sessionDidResignActive.noticeGroup, .userSwitch)
+        XCTAssertNil(SystemReleaseTrigger.willPowerOff.noticeGroup)
+    }
+
+    func testNoticeIsQueuedOnSystemUnlockWithLockedOrArmingState() {
+        let model = makeModel()
+        model.state = .locked
+        model.releaseForSystemEvent(.sessionDidResignActive)
+        XCTAssertEqual(model.visibleSystemRelease, SystemRelease(group: .userSwitch, wasLocked: true))
+
+        let arming = makeModel()
+        arming.state = .arming(secondsRemaining: 2)
+        arming.releaseForSystemEvent(.screenIsLocked)
+        XCTAssertEqual(arming.visibleSystemRelease, SystemRelease(group: .screenLock, wasLocked: false))
+    }
+
+    func testNoNoticeOnHotkeyUnlockOrPowerOff() {
+        let model = makeModel()
+        model.state = .locked
+        model.toggleInstantLock()
+        XCTAssertNil(model.lastSystemRelease)
+
+        let powerOff = makeModel()
+        powerOff.state = .locked
+        powerOff.releaseForSystemEvent(.willPowerOff)
+        XCTAssertNil(powerOff.lastSystemRelease)
+    }
+
+    func testFirstTriggerWins() {
+        let model = makeModel()
+        model.state = .locked
+        model.releaseForSystemEvent(.willSleep)       // lid close: willSleep first...
+        model.releaseForSystemEvent(.screenIsLocked)  // ...then the screen lock
+        XCTAssertEqual(model.lastSystemRelease, SystemRelease(group: .sleep, wasLocked: true))
+    }
+
+    func testNoticeClearsOnlyAfterItWasShownAndTheSurfaceClosed() {
+        let model = makeModel()
+        model.state = .locked
+        model.releaseForSystemEvent(.willSleep)
+
+        model.systemReleaseNoticeSurfaceClosed()
+        XCTAssertNotNil(model.lastSystemRelease, "closing a surface that never showed it must not clear it")
+
+        model.systemReleaseNoticeDisplayed()
+        XCTAssertNotNil(model.lastSystemRelease)
+        model.systemReleaseNoticeSurfaceClosed()
+        XCTAssertNil(model.lastSystemRelease)
+    }
+
+    func testNoticeClearsWhenANewCountdownOrLockStarts() {
+        let model = makeModel()
+        model.state = .locked
+        model.releaseForSystemEvent(.willSleep)
+        model.start() // countdown (fails the Accessibility check here, but the notice clears first)
+        XCTAssertNil(model.lastSystemRelease)
+
+        let other = makeModel()
+        other.state = .locked
+        other.releaseForSystemEvent(.willSleep)
+        other.toggleInstantLock() // instant lock attempt
+        XCTAssertNil(other.lastSystemRelease)
+    }
+
+    func testNoticeIsOnlyVisibleWhileIdleAndNeverRelocks() {
+        let model = makeModel()
+        model.state = .locked
+        model.releaseForSystemEvent(.willSleep)
+        XCTAssertEqual(model.state, .idle)
+        XCTAssertNotNil(model.visibleSystemRelease)
+        model.state = .error("x")
+        XCTAssertNil(model.visibleSystemRelease)
+    }
+
+    func testNoNoticeAfterRelaunch() {
+        let model = makeModel()
+        model.state = .locked
+        model.releaseForSystemEvent(.willSleep)
+        XCTAssertNotNil(model.lastSystemRelease)
+        let relaunched = makeModel()
+        XCTAssertNil(relaunched.lastSystemRelease)
+    }
+
+    // MARK: - Build identity
+
+    func testCITestBuildVersionIsDistinguishable() {
+        XCTAssertEqual(
+            BuildInfo.displayVersion(info: ["CFBundleShortVersionString": "0.0.0", "CFBundleVersion": "57", "MILBuildCommit": "abcdef1234567"]),
+            "0.0.0 (build 57, abcdef1)"
+        )
+        XCTAssertEqual(BuildInfo.displayVersion(info: ["CFBundleShortVersionString": "1.3.2", "CFBundleVersion": "23"]), "1.3.2")
     }
 }

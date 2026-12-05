@@ -19,6 +19,7 @@ final class GlobalHotKey {
     ) {
         self.isTrusted = isTrusted
         if startsMonitoring {
+            MILLog.logPermissions("launch")
             start()
         }
     }
@@ -33,7 +34,7 @@ final class GlobalHotKey {
         guard isWaitingForTrust, isTrusted() else { return false }
         stop()
         start()
-        NSLog("MacInputLock: Accessibility granted after launch; re-installed the lock hotkey monitors")
+        MILLog.logPermissions("hotkey monitors re-installed after grant")
         return true
     }
 
