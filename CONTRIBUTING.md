@@ -28,17 +28,17 @@ A forced reboot is the last-resort recovery path during manual testing.
 
 ## Distribution rule
 
-The polished installer DMG remains part of the paid convenience product and must never be attached to a public GitHub Release. Public releases intentionally contain the signed update ZIP, its checksum, and the signed Sparkle appcast so every build can update safely. Do not publish a `.pkg` or an unpackaged `.app`.
+Pre-built application binaries (`.zip`, `.dmg`, `.pkg`, or `.app`) must never be attached to a public GitHub Release. Public GitHub Releases intentionally contain only source archives and the signed Sparkle `appcast.xml` feed (whose enclosure points to `https://macinputlock.com/updates/`).
 
 A user-visible feature is not released until all of the following are true:
 
 1. The feature and its tests are merged and tagged.
-2. The release workflow produces and validates the signed, notarized DMG, public update ZIP, checksum, and signed appcast.
-3. That exact DMG is encrypted and installed in the private website repository, the protected download version is updated, and the matching Sites decryption secret is deployed.
+2. The release workflow produces and validates the signed, notarized update ZIP, checksum, and signed `appcast.xml` pointing to `https://macinputlock.com/updates/`.
+3. That exact ZIP is deployed to the private website repository (`public/updates/`) and the website version, size, checksum, and download copy are updated.
 4. The Stripe-gated purchase and download flow is verified before public documentation describes the feature as available.
-5. The corresponding GitHub Release contains only the expected update ZIP, its checksum, and `appcast.xml`; the installer DMG remains private.
+5. The corresponding GitHub Release contains only `appcast.xml` (no `.zip` or `.dmg` binaries).
 
-This rule applies to every feature release, including small fixes. The paid product is convenience: source and update payloads remain freely available, while the polished ready-to-install DMG is delivered after payment.
+This rule applies to every feature release, including small fixes. The paid product is convenience: source remains freely available under MIT, while ready-to-install signed builds are fulfilled through `macinputlock.com`.
 
 ## Maintainer release setup
 
@@ -59,9 +59,9 @@ Configure these GitHub Actions secrets:
 To release:
 
 1. Confirm CI passes on `main`.
-2. Tag the release commit, for example `git tag v1.0.0`.
-3. Push the tag. GitHub Actions builds and validates the notarized DMG, retains it as a short-lived private maintainer artifact, and publishes the signed update ZIP, checksum, and appcast.
-4. Download the validated artifact and publish the DMG and checksum through the private website repository.
-5. Update the website's version, file size, checksum, and download copy, then verify the Stripe purchase and fulfillment flow before announcing the release.
+2. Tag the release commit, for example `git tag v1.3.3`.
+3. Push the tag. GitHub Actions builds and validates the signed, notarized update ZIP, retains it as a short-lived private maintainer artifact, and publishes only the signed `appcast.xml` on the GitHub Release.
+4. Download the validated ZIP from the private workflow artifact and deploy it to `public/updates/` in the private website repository.
+5. Update the website's version, file size, checksum, and download copy, then verify the Stripe purchase and download flow and Sparkle auto-update before announcing the release.
 
 Never rotate the Sparkle key casually. Existing installations trust the public key embedded in the app; follow Sparkle's documented key-rotation process if the signing key is lost or compromised.

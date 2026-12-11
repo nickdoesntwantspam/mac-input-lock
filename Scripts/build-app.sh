@@ -91,18 +91,35 @@ chmod 644 "$build_app_dir/Contents/Resources/Sparkle-LICENSE.txt"
 plutil -replace CFBundleShortVersionString -string "$version" "$build_app_dir/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$build_number" "$build_app_dir/Contents/Info.plist"
 
+sign_sparkle_framework() {
+    framework=$1
+    identity=$2
+    version_dir="$framework/Versions/B"
+    if [ "$identity" = "-" ]; then
+        set -- --force --options runtime --preserve-metadata=identifier,entitlements,flags --sign -
+    else
+        set -- --force --options runtime --timestamp --preserve-metadata=identifier,entitlements,flags --sign "$identity"
+    fi
+
+    for component in \
+        "$version_dir/XPCServices/Installer.xpc" \
+        "$version_dir/XPCServices/Downloader.xpc" \
+        "$version_dir/Autoupdate" \
+        "$version_dir/Updater.app" \
+        "$framework"; do
+        if [ -e "$component" ]; then
+            codesign "$@" "$component"
+        fi
+    done
+}
+
 strip_disallowed_xattrs "$build_app_dir"
+sign_sparkle_framework "$build_app_dir/Contents/Frameworks/Sparkle.framework" "$signing_identity"
 if [ "$signing_identity" = "-" ]; then
-    codesign --force --deep --options runtime \
-        --preserve-metadata=identifier,entitlements,flags \
-        --sign - "$build_app_dir/Contents/Frameworks/Sparkle.framework"
     codesign --force --options runtime \
         --entitlements "$project_dir/Resources/Debug.entitlements" \
         --sign - "$build_app_dir"
 else
-    codesign --force --deep --options runtime --timestamp \
-        --preserve-metadata=identifier,entitlements,flags \
-        --sign "$signing_identity" "$build_app_dir/Contents/Frameworks/Sparkle.framework"
     codesign --force --options runtime --timestamp --sign "$signing_identity" "$build_app_dir"
 fi
 

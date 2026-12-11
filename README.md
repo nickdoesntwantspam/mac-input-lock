@@ -40,7 +40,7 @@ On first use, enable **Mac Input Lock** in **System Settings → Privacy & Secur
 1. Open the lock icon in the menu bar.
 2. Choose a case-sensitive unlock sequence containing at least one visible character. This is a convenience mechanism, not a password.
 3. Press **Start**. A five-second countdown gives you time to cancel or remember the unlock sequence.
-4. A large red closing-padlock animation confirms that input is locked, then fades away. The menu bar says **Input Locked**.
+4. A large red closing-padlock animation confirms that input is locked, then fades away. The menu bar icon switches to a closed padlock.
 5. Type the exact unlock sequence. Every keyboard, mouse, and trackpad immediately becomes responsive again, confirmed by a green opening-padlock animation.
 
 If you cannot see the menu-bar padlock, open **Mac Input Lock** again from Applications, Launchpad, or Spotlight. Reopening the already-running app always shows its full control window. The control window also includes an optional **Show Mac Input Lock in the Dock** setting for people who want a permanent second way to find it.
@@ -51,7 +51,7 @@ The unlock sequence is stored only in local macOS preferences.
 
 ## Updates
 
-Choose **Check for Updates…** in the Mac Input Lock controls at any time. On the second launch, the app asks whether it may check automatically; declining leaves manual checks available. Automatic checks run at most once per day, and updates are never installed or used to relaunch the app while input is locking, locked, or showing the restored confirmation.
+Choose **Check Now…** in the Mac Input Lock controls at any time. On the second launch, the app asks whether it may check automatically; declining leaves manual checks available. Automatic checks run at most once per day, and updates are never installed or used to relaunch the app while input is locking, locked, or showing the restored confirmation.
 
 Version 1.3.0 is the bridge release that adds in-app updates. People using an earlier version must install 1.3.0 or later manually once. Future releases can then be installed from inside the app.
 
@@ -90,7 +90,7 @@ Set `UNIVERSAL=1` to build both Apple Silicon and Intel slices. Release versions
 
 Tagged releases are built, tested, signed with Hardened Runtime, notarized, stapled, and packaged as a DMG by GitHub Actions. Maintainers must configure the signing, notarization, and update-signing secrets documented in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-GitHub Releases contain source archives plus the public, EdDSA-signed ZIP and appcast required for in-app updates. [macinputlock.com](https://macinputlock.com/#get-the-app) delivers that same signed and notarized ZIP to buyers, re-encrypted for the website's paid download. Every feature release must update and verify that protected fulfillment artifact before the feature is announced.
+GitHub Releases contain source archives plus the signed Sparkle `appcast.xml` update feed; pre-built binaries are not attached to GitHub Releases. [macinputlock.com](https://macinputlock.com/#get-the-app) delivers the signed, notarized ZIP to buyers after Stripe payment verification and hosts the versioned update archive referenced by the signed appcast. Every feature release must deploy and verify the official ZIP on `macinputlock.com` before the feature is announced.
 
 Sparkle and its bundled third-party components retain their original license notices inside every application bundle.
 

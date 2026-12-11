@@ -11,69 +11,89 @@ final class InputBlocker: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private let eventQueue = DispatchQueue(label: "com.nicholaswilliams.MacInputLock.event-tap")
     private var matcher: SequenceMatcher?
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var eventRunLoop: CFRunLoop?
     private var onUnlock: (@Sendable () -> Void)?
+    private var pendingShortcutKeyUp = false
+    private var pendingModifierRelease: CGEventFlags = []
 
     var isRunning: Bool {
         lock.withLock { eventTap != nil }
     }
 
-    func start(sequence: UnlockSequence, onUnlock: @escaping @Sendable () -> Void) throws {
+    func start(
+        sequence: UnlockSequence,
+        fromHotKey: Bool = false,
+        onUnlock: @escaping @Sendable () -> Void
+    ) throws {
         stop()
+
+        let heldModifiers = CGEventSource.flagsState(.hidSystemState)
+            .intersection([.maskControl, .maskAlternate, .maskCommand, .maskShift])
 
         lock.withLock {
             matcher = SequenceMatcher(sequence: sequence)
             self.onUnlock = onUnlock
+            pendingShortcutKeyUp = fromHotKey
+            pendingModifierRelease = heldModifiers
         }
 
         let ready = DispatchSemaphore(value: 0)
-        eventQueue.async { [weak self] in
+        let thread = Thread { [weak self] in
             guard let self else {
                 ready.signal()
                 return
             }
             self.installEventTap(ready: ready)
         }
+        thread.name = "com.nicholaswilliams.MacInputLock.event-tap"
+        thread.qualityOfService = .userInteractive
+        thread.start()
         ready.wait()
 
         guard isRunning else {
             lock.withLock {
                 matcher = nil
                 self.onUnlock = nil
+                pendingShortcutKeyUp = false
+                pendingModifierRelease = []
             }
             throw BlockerError.eventTapUnavailable
         }
     }
 
     func stop() {
-        let resources = lock.withLock { () -> (CFMachPort?, CFRunLoopSource?, CFRunLoop?) in
+        let resources = lock.withLock { () -> (CFMachPort, CFRunLoopSource, CFRunLoop)? in
             matcher = nil
             onUnlock = nil
-            return (eventTap, runLoopSource, eventRunLoop)
+            pendingShortcutKeyUp = false
+            pendingModifierRelease = []
+            guard let tap = eventTap, let source = runLoopSource, let runLoop = eventRunLoop else {
+                return nil
+            }
+            eventTap = nil
+            runLoopSource = nil
+            eventRunLoop = nil
+            return (tap, source, runLoop)
         }
 
-        guard let tap = resources.0, let source = resources.1, let runLoop = resources.2 else {
+        guard let (tap, source, runLoop) = resources else {
             return
         }
 
+        CGEvent.tapEnable(tap: tap, enable: false)
+        CFMachPortInvalidate(tap)
+
         let stopped = DispatchSemaphore(value: 0)
-        CFRunLoopPerformBlock(runLoop, CFRunLoopMode.commonModes.rawValue) { [weak self] in
-            CGEvent.tapEnable(tap: tap, enable: false)
+        CFRunLoopPerformBlock(runLoop, CFRunLoopMode.commonModes.rawValue) {
             CFRunLoopRemoveSource(runLoop, source, .commonModes)
-            self?.lock.withLock {
-                self?.eventTap = nil
-                self?.runLoopSource = nil
-                self?.eventRunLoop = nil
-            }
             CFRunLoopStop(runLoop)
             stopped.signal()
         }
         CFRunLoopWakeUp(runLoop)
-        stopped.wait()
+        _ = stopped.wait(timeout: .now() + .seconds(1))
     }
 
     private func installEventTap(ready: DispatchSemaphore) {
@@ -99,7 +119,9 @@ final class InputBlocker: @unchecked Sendable {
         }
         CFRunLoopAddSource(runLoop, source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
-        ready.signal()
+        CFRunLoopPerformBlock(runLoop, CFRunLoopMode.commonModes.rawValue) {
+            ready.signal()
+        }
         CFRunLoopRun()
     }
 
@@ -111,12 +133,47 @@ final class InputBlocker: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
 
+        // Allow keys and modifiers that were already held when locking started
+        // (such as releasing ⌃⌥⌘D) to complete their release so they don't stick.
+        if type == .keyUp {
+            let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+            let shouldPassKeyUp = lock.withLock { () -> Bool in
+                guard pendingShortcutKeyUp, keyCode == InstantLockShortcut.keyCode else { return false }
+                pendingShortcutKeyUp = false
+                return true
+            }
+            if shouldPassKeyUp {
+                return Unmanaged.passUnretained(event)
+            }
+            return nil
+        }
+
+        if type == .flagsChanged {
+            let currentModifiers = event.flags.intersection([.maskControl, .maskAlternate, .maskCommand, .maskShift])
+            let shouldPassRelease = lock.withLock { () -> Bool in
+                guard !pendingModifierRelease.isEmpty else { return false }
+                let remaining = pendingModifierRelease.intersection(currentModifiers)
+                let releasedSomething = remaining != pendingModifierRelease
+                pendingModifierRelease = remaining
+                return releasedSomething
+            }
+            if shouldPassRelease {
+                return Unmanaged.passUnretained(event)
+            }
+            return nil
+        }
+
         if type == .keyDown {
-            if InstantLockShortcut.matches(
+            let isAutoRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            if !isAutoRepeat, InstantLockShortcut.matches(
                 keyCode: CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode)),
                 flags: event.flags
             ) {
-                let callback = lock.withLock { onUnlock }
+                let callback = lock.withLock { () -> (@Sendable () -> Void)? in
+                    let pending = onUnlock
+                    onUnlock = nil
+                    return pending
+                }
                 if let callback {
                     DispatchQueue.main.async(execute: callback)
                 }
@@ -126,12 +183,17 @@ final class InputBlocker: @unchecked Sendable {
             var length = 0
             var buffer = [UniChar](repeating: 0, count: 16)
             event.keyboardGetUnicodeString(maxStringLength: buffer.count, actualStringLength: &length, unicodeString: &buffer)
-            let text = String(utf16CodeUnits: buffer, count: length)
+            let clampedLength = min(max(length, 0), buffer.count)
+            guard clampedLength > 0 else { return nil }
+            let text = String(utf16CodeUnits: buffer, count: clampedLength)
             let callback = lock.withLock { () -> (@Sendable () -> Void)? in
                 guard var currentMatcher = matcher else { return nil }
                 let unlocked = currentMatcher.consume(text)
                 matcher = currentMatcher
-                return unlocked ? onUnlock : nil
+                guard unlocked else { return nil }
+                let pending = onUnlock
+                onUnlock = nil
+                return pending
             }
             if let callback {
                 DispatchQueue.main.async(execute: callback)

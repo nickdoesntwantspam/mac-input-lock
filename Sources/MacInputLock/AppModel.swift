@@ -24,6 +24,7 @@ final class AppModel {
 
     var state: State = .idle
     var sequenceText: String
+    private(set) var errorNeedsAccessibility = false
 
     init(
         blocker: InputBlocker = InputBlocker(),
@@ -48,6 +49,10 @@ final class AppModel {
         }
     }
 
+    var sequenceContainsNonASCII: Bool {
+        (try? UnlockSequence(sequenceText))?.containsNonASCII ?? false
+    }
+
     func saveSequence() {
         guard validationMessage == nil else { return }
         defaults.set(sequenceText, forKey: DefaultsKey.unlockSequence)
@@ -55,6 +60,7 @@ final class AppModel {
 
     func start() {
         transitionTask?.cancel()
+        errorNeedsAccessibility = false
         do {
             let sequence = try preparedSequence()
             state = .arming(secondsRemaining: 5)
@@ -66,16 +72,17 @@ final class AppModel {
                 }
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { return }
-                self?.activate(sequence: sequence)
+                self?.activate(sequence: sequence, fromHotKey: false)
             }
         } catch {
-            state = .error(error.localizedDescription)
+            setError(error)
         }
     }
 
     func cancelArming() {
         transitionTask?.cancel()
         transitionTask = nil
+        errorNeedsAccessibility = false
         state = .idle
     }
 
@@ -83,6 +90,8 @@ final class AppModel {
         transitionTask?.cancel()
         transitionTask = nil
         blocker.stop()
+        hotKey.stop()
+        errorNeedsAccessibility = false
         state = .idle
     }
 
@@ -93,10 +102,11 @@ final class AppModel {
         case .idle, .arming, .restored, .error:
             transitionTask?.cancel()
             transitionTask = nil
+            errorNeedsAccessibility = false
             do {
-                activate(sequence: try preparedSequence())
+                activate(sequence: try preparedSequence(), fromHotKey: true)
             } catch {
-                state = .error(error.localizedDescription)
+                setError(error)
             }
         }
     }
@@ -111,19 +121,23 @@ final class AppModel {
         return sequence
     }
 
-    private func activate(sequence: UnlockSequence) {
+    private func activate(sequence: UnlockSequence, fromHotKey: Bool) {
         do {
-            try blocker.start(sequence: sequence) { [weak self] in
+            try blocker.start(sequence: sequence, fromHotKey: fromHotKey) { [weak self] in
                 Task { @MainActor in self?.unlock() }
             }
+            errorNeedsAccessibility = false
             state = .locked
         } catch {
-            state = .error(error.localizedDescription)
+            setError(error)
         }
     }
 
     private func unlock() {
+        transitionTask?.cancel()
+        transitionTask = nil
         blocker.stop()
+        errorNeedsAccessibility = false
         state = .restored
         transitionTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
@@ -132,7 +146,13 @@ final class AppModel {
         }
     }
 
-    private enum ShortcutError: LocalizedError {
+    private func setError(_ error: Error) {
+        errorNeedsAccessibility = (error as? ShortcutError) == .accessibilityRequired
+            || (error as? InputBlocker.BlockerError) == .eventTapUnavailable
+        state = .error(error.localizedDescription)
+    }
+
+    private enum ShortcutError: LocalizedError, Equatable {
         case accessibilityRequired
 
         var errorDescription: String? {

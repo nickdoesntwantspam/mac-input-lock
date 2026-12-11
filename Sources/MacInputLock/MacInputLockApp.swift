@@ -29,6 +29,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         statusBarController?.showControlsForReopen()
         return true
     }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        statusBarController?.shutdown()
+    }
 }
 
 @MainActor
@@ -99,6 +103,12 @@ private final class StatusBarController: NSObject {
         perform(AppPresentationPolicy.reopenAction, statusItemFrame: statusItemScreenFrame)
     }
 
+    func shutdown() {
+        visibilityCheckTask?.cancel()
+        updateConsentTask?.cancel()
+        model.stop()
+    }
+
     @objc private func togglePopover() {
         LaunchHUDController.shared.dismiss()
         guard let button = statusItem.button else { return }
@@ -154,13 +164,14 @@ private final class StatusBarController: NSObject {
                     controlWindow?.close()
                 }
             )
+            sizeWindowToFitContent(controlWindow)
             NSApp.activate(ignoringOtherApps: true)
             controlWindow.makeKeyAndOrderFront(nil)
             return
         }
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 432, height: 680),
+            contentRect: NSRect(x: 0, y: 0, width: 432, height: 520),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -175,6 +186,7 @@ private final class StatusBarController: NSObject {
                 updater: updater
             ) { [weak window] in window?.close() }
         )
+        sizeWindowToFitContent(window)
         window.center()
         controlWindow = window
         NSApp.activate(ignoringOtherApps: true)
@@ -433,6 +445,7 @@ private struct LockMenu: View {
     let updater: AppUpdater
     let dismiss: () -> Void
     @FocusState private var sequenceFocused: Bool
+    @State private var isVisible = false
     @State private var lockedPresentationOpacity = 1.0
     @State private var lockedWindowTask: Task<Void, Never>?
 
@@ -471,8 +484,19 @@ private struct LockMenu: View {
         }
         .frame(width: 400)
         .opacity(lockedPresentationOpacity)
+        .onAppear {
+            isVisible = true
+            if model.state == .locked {
+                beginLockedWindowDismissal()
+            }
+        }
+        .onDisappear {
+            isVisible = false
+            lockedWindowTask?.cancel()
+            lockedPresentationOpacity = 1
+        }
         .onChange(of: model.state) { _, newState in
-            if newState == .locked {
+            if newState == .locked, isVisible {
                 beginLockedWindowDismissal()
             } else {
                 lockedWindowTask?.cancel()
@@ -550,6 +574,14 @@ private struct LockMenu: View {
                     .font(.caption)
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if model.sequenceContainsNonASCII {
+                Label(
+                    "Characters that need dead keys or an input method cannot be composed while locked. Test this sequence first or use \(InstantLockShortcut.symbol).",
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             if case let .error(message) = model.state {
@@ -558,10 +590,12 @@ private struct LockMenu: View {
                         .font(.caption)
                         .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
-                    Button("Open Accessibility Settings") {
-                        openAccessibilitySettings()
+                    if model.errorNeedsAccessibility {
+                        Button("Open Accessibility Settings") {
+                            openAccessibilitySettings()
+                        }
+                        .font(.caption)
                     }
-                    .font(.caption)
                 }
             }
         }
@@ -604,6 +638,16 @@ private struct LockMenu: View {
             }
             .toggleStyle(.switch)
             .controlSize(.small)
+
+            if preferences.automaticallyChecksForUpdates {
+                Toggle(isOn: automaticUpdateDownloadsBinding) {
+                    Text("Download and install updates automatically")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+            }
 
             HStack {
                 Button("Check Now…") {
@@ -658,6 +702,13 @@ private struct LockMenu: View {
         Binding(
             get: { preferences.automaticallyChecksForUpdates },
             set: { preferences.setAutomaticallyChecksForUpdates($0) }
+        )
+    }
+
+    private var automaticUpdateDownloadsBinding: Binding<Bool> {
+        Binding(
+            get: { preferences.automaticallyDownloadsUpdates },
+            set: { preferences.setAutomaticallyDownloadsUpdates($0) }
         )
     }
 

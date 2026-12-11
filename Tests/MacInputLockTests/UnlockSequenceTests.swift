@@ -15,6 +15,14 @@ final class UnlockSequenceTests: XCTestCase {
 
     func testRejectsControlCharacters() {
         XCTAssertThrowsError(try UnlockSequence("abc\n"))
+        XCTAssertThrowsError(try UnlockSequence("ab\u{200B}c"))
+    }
+
+    func testRejectsEmojiAndOverlyLongSequences() {
+        XCTAssertThrowsError(try UnlockSequence("🔓"))
+        XCTAssertThrowsError(try UnlockSequence("open🔓"))
+        XCTAssertThrowsError(try UnlockSequence(String(repeating: "a", count: UnlockSequence.maximumLength + 1)))
+        XCTAssertNoThrow(try UnlockSequence(String(repeating: "a", count: UnlockSequence.maximumLength)))
     }
 
     func testMatcherUnlocksOnExactSequence() throws {
@@ -46,10 +54,12 @@ final class UnlockSequenceTests: XCTestCase {
     }
 
     func testMatcherSupportsUnicodeCharacters() throws {
-        var matcher = SequenceMatcher(sequence: try UnlockSequence("🔓é"))
+        let sequence = try UnlockSequence("éñ")
+        XCTAssertTrue(sequence.containsNonASCII)
+        var matcher = SequenceMatcher(sequence: sequence)
 
-        XCTAssertFalse(matcher.consume("🔓"))
-        XCTAssertTrue(matcher.consume("é"))
+        XCTAssertFalse(matcher.consume("é"))
+        XCTAssertTrue(matcher.consume("ñ"))
     }
 
     func testIncorrectSequenceDoesNotUnlock() throws {
@@ -85,6 +95,20 @@ final class UnlockSequenceTests: XCTestCase {
 
         XCTAssertTrue(StatusItemVisibility.isVisible(
             frame: NSRect(x: 900, y: 954, width: 34, height: 24),
+            screenFrame: screen,
+            safeMenuBarAreas: safeAreas
+        ))
+    }
+
+    func testStatusItemAllowsSmallRetinaRoundingTolerance() {
+        let screen = NSRect(x: 0, y: 0, width: 1512, height: 982)
+        let safeAreas = [
+            NSRect(x: 0, y: 950, width: 663, height: 32),
+            NSRect(x: 848, y: 950, width: 664, height: 32),
+        ]
+
+        XCTAssertTrue(StatusItemVisibility.isVisible(
+            frame: NSRect(x: 900, y: 949.5, width: 34, height: 33),
             screenFrame: screen,
             safeMenuBarAreas: safeAreas
         ))

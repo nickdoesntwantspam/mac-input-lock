@@ -69,6 +69,13 @@ final class AppPreferences {
         )
     }
 
+    func setAutomaticallyDownloadsUpdates(_ enabled: Bool) {
+        saveUpdatePreferences(
+            checksEnabled: automaticallyChecksForUpdates || enabled,
+            downloadsEnabled: enabled
+        )
+    }
+
     private func saveUpdatePreferences(checksEnabled: Bool, downloadsEnabled: Bool) {
         updatePreferenceWasChosen = true
         automaticallyChecksForUpdates = checksEnabled
