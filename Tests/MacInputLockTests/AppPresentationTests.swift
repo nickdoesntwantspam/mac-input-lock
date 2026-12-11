@@ -213,6 +213,29 @@ final class AppPresentationTests: XCTestCase {
         XCTAssertEqual(appliedValues.last?.downloads, false)
     }
 
+    func testAutomaticDownloadsCanBeToggledIndependently() {
+        let defaults = makeDefaults()
+        var appliedValues: [(checks: Bool, downloads: Bool)] = []
+        let preferences = AppPreferences(
+            defaults: defaults,
+            applyDockVisibility: { _ in },
+            applyUpdatePreferences: { appliedValues.append(($0, $1)) }
+        )
+        preferences.enableAutomaticUpdateChecks(downloadAutomatically: true)
+
+        preferences.setAutomaticallyDownloadsUpdates(false)
+        XCTAssertTrue(preferences.automaticallyChecksForUpdates)
+        XCTAssertFalse(preferences.automaticallyDownloadsUpdates)
+        XCTAssertEqual(appliedValues.last?.checks, true)
+        XCTAssertEqual(appliedValues.last?.downloads, false)
+
+        preferences.setAutomaticallyDownloadsUpdates(true)
+        XCTAssertTrue(preferences.automaticallyChecksForUpdates)
+        XCTAssertTrue(preferences.automaticallyDownloadsUpdates)
+        XCTAssertEqual(appliedValues.last?.checks, true)
+        XCTAssertEqual(appliedValues.last?.downloads, true)
+    }
+
     func testSuccessfulCountdownLockShowsLockedFeedback() {
         XCTAssertEqual(
             InputFeedbackPolicy.feedback(from: .arming(secondsRemaining: 1), to: .locked),

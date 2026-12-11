@@ -30,8 +30,14 @@ rm -f "$archive_path" "$checksum_path" "$appcast_path"
 ditto -c -k --sequesterRsrc --keepParent "$app_dir" "$archive_path"
 cp "$archive_path" "$update_dir/$archive_name"
 
+download_url_prefix=${UPDATE_DOWNLOAD_URL_PREFIX:-https://macinputlock.com/updates/}
+case "$download_url_prefix" in
+    */) ;;
+    *) download_url_prefix="$download_url_prefix/" ;;
+esac
+
 set -- \
-    --download-url-prefix "https://github.com/nickdoesntwantspam/mac-input-lock/releases/download/v$version/" \
+    --download-url-prefix "$download_url_prefix" \
     --link "https://macinputlock.com/" \
     --maximum-deltas 0 \
     --maximum-versions 1 \

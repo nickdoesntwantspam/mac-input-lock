@@ -1,25 +1,40 @@
 import Foundation
+import Observation
 import Sparkle
 
 @MainActor
+@Observable
 final class AppUpdater: NSObject, SPUUpdaterDelegate {
-    private let stateProvider: () -> AppModel.State
-    private let deferralCoordinator = UpdateDeferralCoordinator()
-    private var updaterController: SPUStandardUpdaterController?
+    @ObservationIgnored private let stateProvider: () -> AppModel.State
+    @ObservationIgnored private let deferralCoordinator = UpdateDeferralCoordinator()
+    @ObservationIgnored private var updaterController: SPUStandardUpdaterController?
+    @ObservationIgnored private var canCheckObservation: NSKeyValueObservation?
+
+    private(set) var updaterCanCheck = false
 
     init(stateProvider: @escaping () -> AppModel.State) {
         self.stateProvider = stateProvider
         super.init()
-        updaterController = SPUStandardUpdaterController(
+        let controller = SPUStandardUpdaterController(
             startingUpdater: true,
             updaterDelegate: self,
             userDriverDelegate: nil
         )
+        updaterController = controller
+        updaterCanCheck = controller.updater.canCheckForUpdates
+        canCheckObservation = controller.updater.observe(
+            \.canCheckForUpdates,
+            options: [.initial, .new]
+        ) { [weak self] _, change in
+            guard let canCheck = change.newValue else { return }
+            Task { @MainActor in
+                self?.updaterCanCheck = canCheck
+            }
+        }
     }
 
     func canCheckForUpdates(while state: AppModel.State) -> Bool {
-        UpdateSafetyPolicy.allowsUpdateWork(while: state)
-            && updaterController?.updater.canCheckForUpdates == true
+        UpdateSafetyPolicy.allowsUpdateWork(while: state) && updaterCanCheck
     }
 
     func checkForUpdates() {

@@ -19,10 +19,11 @@ final class InputFeedbackHUDController {
             backing: .buffered,
             defer: false
         )
+        panel.isReleasedWhenClosed = false
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = true
-        panel.level = .floating
+        panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
@@ -64,6 +65,7 @@ final class InputFeedbackHUDController {
 
 private struct InputFeedbackHUDView: View {
     let feedback: InputFeedback
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var didTransition = false
 
     private var tint: Color {
@@ -105,6 +107,10 @@ private struct InputFeedbackHUDView: View {
         }
         .padding(2)
         .task {
+            if reduceMotion {
+                didTransition = true
+                return
+            }
             try? await Task.sleep(for: .milliseconds(180))
             withAnimation(.spring(response: 0.48, dampingFraction: 0.68)) {
                 didTransition = true

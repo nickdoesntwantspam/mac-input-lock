@@ -11,7 +11,7 @@ jobs:
   release:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
 
@@ -47,22 +47,22 @@ jobs:
         run: ./Scripts/release.sh
 
       - name: Retain official build for website fulfillment
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mac-input-lock-${{ github.ref_name }}-official-build
           path: |
+            dist/Mac-Input-Lock-*.zip
+            dist/Mac-Input-Lock-*.zip.sha256
             dist/Mac-Input-Lock-*.dmg
             dist/Mac-Input-Lock-*.dmg.sha256
           if-no-files-found: error
           retention-days: 1
 
-      - name: Publish GitHub release
+      - name: Publish GitHub release (appcast only; pre-built binaries stay off GitHub)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
-            "dist/Mac-Input-Lock-${GITHUB_REF_NAME#v}.zip" \
-            "dist/Mac-Input-Lock-${GITHUB_REF_NAME#v}.zip.sha256" \
             "dist/appcast.xml" \
             --verify-tag \
             --generate-notes \
