@@ -12,10 +12,13 @@ final class InputBlocker: @unchecked Sendable {
 
     private let lock = NSLock()
     private var matcher: SequenceMatcher?
+    private var blockMode: InputBlockMode = .allInput
+    private var reminderTracker = LockReminderTracker()
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var eventRunLoop: CFRunLoop?
     private var onUnlock: (@Sendable () -> Void)?
+    private var onReminder: (@Sendable () -> Void)?
     private var pendingShortcutKeyUp = false
     private var pendingModifierRelease: CGEventFlags = []
 
@@ -25,7 +28,9 @@ final class InputBlocker: @unchecked Sendable {
 
     func start(
         sequence: UnlockSequence,
+        mode: InputBlockMode = .allInput,
         fromHotKey: Bool = false,
+        onReminder: (@Sendable () -> Void)? = nil,
         onUnlock: @escaping @Sendable () -> Void
     ) throws {
         stop()
@@ -35,6 +40,9 @@ final class InputBlocker: @unchecked Sendable {
 
         lock.withLock {
             matcher = SequenceMatcher(sequence: sequence)
+            blockMode = mode
+            reminderTracker.reset(lockedAt: ProcessInfo.processInfo.systemUptime)
+            self.onReminder = onReminder
             self.onUnlock = onUnlock
             pendingShortcutKeyUp = fromHotKey
             pendingModifierRelease = heldModifiers
@@ -56,6 +64,7 @@ final class InputBlocker: @unchecked Sendable {
         guard isRunning else {
             lock.withLock {
                 matcher = nil
+                self.onReminder = nil
                 self.onUnlock = nil
                 pendingShortcutKeyUp = false
                 pendingModifierRelease = []
@@ -67,6 +76,7 @@ final class InputBlocker: @unchecked Sendable {
     func stop() {
         let resources = lock.withLock { () -> (CFMachPort, CFRunLoopSource, CFRunLoop)? in
             matcher = nil
+            onReminder = nil
             onUnlock = nil
             pendingShortcutKeyUp = false
             pendingModifierRelease = []
@@ -163,6 +173,11 @@ final class InputBlocker: @unchecked Sendable {
             return nil
         }
 
+        let currentMode = lock.withLock { blockMode }
+        if !currentMode.shouldBlock(eventType: type) {
+            return Unmanaged.passUnretained(event)
+        }
+
         if type == .keyDown {
             let isAutoRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
             if !isAutoRepeat, InstantLockShortcut.matches(
@@ -184,19 +199,40 @@ final class InputBlocker: @unchecked Sendable {
             var buffer = [UniChar](repeating: 0, count: 16)
             event.keyboardGetUnicodeString(maxStringLength: buffer.count, actualStringLength: &length, unicodeString: &buffer)
             let clampedLength = min(max(length, 0), buffer.count)
-            guard clampedLength > 0 else { return nil }
-            let text = String(utf16CodeUnits: buffer, count: clampedLength)
-            let callback = lock.withLock { () -> (@Sendable () -> Void)? in
-                guard var currentMatcher = matcher else { return nil }
-                let unlocked = currentMatcher.consume(text)
-                matcher = currentMatcher
-                guard unlocked else { return nil }
-                let pending = onUnlock
-                onUnlock = nil
-                return pending
+            let text = clampedLength > 0 ? String(utf16CodeUnits: buffer, count: clampedLength) : ""
+            let now = ProcessInfo.processInfo.systemUptime
+
+            let (unlockCallback, reminderCallback) = lock.withLock { () -> ((@Sendable () -> Void)?, (@Sendable () -> Void)?) in
+                if !text.isEmpty, var currentMatcher = matcher {
+                    let unlocked = currentMatcher.consume(text)
+                    matcher = currentMatcher
+                    if unlocked {
+                        let pending = onUnlock
+                        onUnlock = nil
+                        return (pending, nil)
+                    }
+                }
+                if !isAutoRepeat, reminderTracker.record(.keyPress, at: now) {
+                    return (nil, onReminder)
+                }
+                return (nil, nil)
             }
-            if let callback {
-                DispatchQueue.main.async(execute: callback)
+
+            if let unlockCallback {
+                DispatchQueue.main.async(execute: unlockCallback)
+            } else if let reminderCallback {
+                DispatchQueue.main.async(execute: reminderCallback)
+            }
+            return nil
+        }
+
+        if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
+            let now = ProcessInfo.processInfo.systemUptime
+            let reminderCallback = lock.withLock { () -> (@Sendable () -> Void)? in
+                reminderTracker.record(.pointerClick, at: now) ? onReminder : nil
+            }
+            if let reminderCallback {
+                DispatchQueue.main.async(execute: reminderCallback)
             }
         }
 

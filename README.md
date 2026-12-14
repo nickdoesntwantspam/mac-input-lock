@@ -39,11 +39,12 @@ On first use, enable **Mac Input Lock** in **System Settings → Privacy & Secur
 
 1. Open the lock icon in the menu bar.
 2. Choose a case-sensitive unlock sequence containing at least one visible character. This is a convenience mechanism, not a password.
-3. Press **Start**. A five-second countdown gives you time to cancel or remember the unlock sequence.
-4. A large red closing-padlock animation confirms that input is locked, then fades away. The menu bar icon switches to a closed padlock.
-5. Type the exact unlock sequence. Every keyboard, mouse, and trackpad immediately becomes responsive again, confirmed by a green opening-padlock animation.
+3. Optionally choose **All input** or **Keyboard only** (keeps your mouse and trackpad active so you can pause a video or click **Unlock Now**), set an **Auto-unlock** timer (`Off`, `5 min`, `15 min`, `30 min`, or `1 hour`), or turn on **Keep screen awake while locked** to prevent display sleep during calls, videos, or slideshows.
+4. Press **Start**. A five-second countdown gives you time to cancel or remember the unlock sequence.
+5. A large red closing-padlock animation confirms that input is locked, then fades away. The menu bar icon switches to a closed padlock. If someone repeatedly clicks or presses keys while locked, a subtle reminder pill briefly appears at the bottom of the screen.
+6. Type the exact unlock sequence (or wait for the auto-unlock timer). Every blocked device immediately becomes responsive again, confirmed by a green opening-padlock animation.
 
-If you cannot see the menu-bar padlock, open **Mac Input Lock** again from Applications, Launchpad, or Spotlight. Reopening the already-running app always shows its full control window. The control window also includes an optional **Show Mac Input Lock in the Dock** setting for people who want a permanent second way to find it.
+If you cannot see the menu-bar padlock, open **Mac Input Lock** again from Applications, Launchpad, or Spotlight. Reopening the already-running app always shows its full control window. Under **ACCESS**, you can also turn on **Start Mac Input Lock at login** (so controls and `⌃⌥⌘D` are ready after restarting, without ever auto-locking) and **Show Mac Input Lock in the Dock**.
 
 For faster control, press **Control–Option–Command–D** (`⌃⌥⌘D`) anywhere to lock immediately without the countdown. The keys can all be pressed with the left hand. Press the same shortcut again while locked to restore input immediately. The shortcut is fixed so it remains predictable; the configured unlock sequence continues to work as an alternative.
 

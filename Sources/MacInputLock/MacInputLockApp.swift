@@ -66,6 +66,10 @@ private final class StatusBarController: NSObject {
         self.preferences = preferences
         super.init()
 
+        model.onLockReminder = { mode in
+            InputFeedbackHUDController.shared.showReminder(for: mode)
+        }
+
         popover.behavior = .transient
         popover.animates = true
         popover.contentViewController = NSHostingController(
@@ -115,6 +119,7 @@ private final class StatusBarController: NSObject {
         if popover.isShown {
             popover.performClose(nil)
         } else {
+            preferences.refreshLaunchAtLoginStatus()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
         }
@@ -152,6 +157,7 @@ private final class StatusBarController: NSObject {
     private func showControlWindow(reason: ControlWindowReason) {
         LaunchHUDController.shared.dismiss()
         popover.performClose(nil)
+        preferences.refreshLaunchAtLoginStatus()
 
         if let controlWindow {
             controlWindow.contentViewController = NSHostingController(
@@ -311,7 +317,8 @@ private final class StatusBarController: NSObject {
             updater.stateDidChange(to: state)
             if let lastObservedState,
                let feedback = InputFeedbackPolicy.feedback(from: lastObservedState, to: state) {
-                InputFeedbackHUDController.shared.show(feedback)
+                let titleOverride = feedback == .locked ? model.lockedBlockMode.lockedFeedbackTitle : nil
+                InputFeedbackHUDController.shared.show(feedback, titleOverride: titleOverride)
             }
             lastObservedState = state
         } onChange: { [weak self] in
@@ -569,6 +576,44 @@ private struct LockMenu: View {
             }
             .padding(.top, 2)
 
+            Picker("Block", selection: $model.blockMode) {
+                ForEach(InputBlockMode.allCases, id: \.self) { mode in
+                    Text(mode.shortTitle).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .controlSize(.small)
+            .padding(.top, 4)
+
+            HStack {
+                Text("Auto-unlock")
+                    .font(.callout.weight(.medium))
+                Spacer()
+                Picker("Auto-unlock", selection: $model.autoUnlockDuration) {
+                    ForEach(AutoUnlockDuration.allCases, id: \.self) { duration in
+                        Text(duration.label).tag(duration)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .controlSize(.small)
+                .frame(width: 100)
+            }
+            .padding(.top, 2)
+
+            Toggle(isOn: $model.keepScreenAwake) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Keep screen awake while locked")
+                        .font(.callout.weight(.medium))
+                    Text("Prevents display sleep during calls, videos, or slideshows.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+
             if let reason = model.validationMessage {
                 Label(reason, systemImage: "exclamationmark.circle.fill")
                     .font(.caption)
@@ -605,6 +650,26 @@ private struct LockMenu: View {
     private var accessSection: some View {
         VStack(alignment: .leading, spacing: 11) {
             sectionTitle(.access)
+
+            Toggle(isOn: launchAtLoginBinding) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Start Mac Input Lock at login")
+                        .font(.callout.weight(.medium))
+                    Text("Keeps controls and \(InstantLockShortcut.symbol) ready after restarting. Never locks automatically.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+
+            if let error = preferences.launchAtLoginError {
+                Text(error)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             Toggle(isOn: $preferences.showInDock) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -682,9 +747,27 @@ private struct LockMenu: View {
             .frame(maxWidth: .infinity)
 
         case .locked:
-            Text("Type “\(model.sequenceText)” or press \(InstantLockShortcut.symbol) to unlock. Every other keyboard, mouse, and trackpad action is blocked until then.")
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 10) {
+                Text(lockedGuidanceText)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let deadline = model.autoUnlockDeadline {
+                    Label(
+                        "Unlocks automatically at \(deadline.formatted(date: .omitted, time: .shortened))",
+                        systemImage: "clock"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+
+                if model.lockedBlockMode == .keyboardOnly {
+                    Button("Unlock Now", systemImage: "lock.open.fill") {
+                        model.unlockFromControls()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
 
         case .idle, .restored, .error:
             EmptyView()
@@ -696,6 +779,22 @@ private struct LockMenu: View {
             .font(.caption2.weight(.semibold))
             .tracking(0.8)
             .foregroundStyle(.secondary)
+    }
+
+    private var launchAtLoginBinding: Binding<Bool> {
+        Binding(
+            get: { preferences.launchAtLogin },
+            set: { preferences.setLaunchAtLogin($0) }
+        )
+    }
+
+    private var lockedGuidanceText: String {
+        switch model.lockedBlockMode {
+        case .allInput:
+            "Type “\(model.sequenceText)” or press \(InstantLockShortcut.symbol) to unlock. Every other keyboard, mouse, and trackpad action is blocked until then."
+        case .keyboardOnly:
+            "Type “\(model.sequenceText)”, press \(InstantLockShortcut.symbol), or click Unlock Now. Your mouse and trackpad stay active."
+        }
     }
 
     private var automaticUpdateChecksBinding: Binding<Bool> {
@@ -720,7 +819,7 @@ private struct LockMenu: View {
         switch model.state {
         case .idle: "Mac Input Lock"
         case .arming: "Get ready"
-        case .locked: "Input is locked"
+        case .locked: model.lockedBlockMode.lockedTitle
         case .restored: "Input restored"
         case .error: "Action needed"
         }
@@ -729,13 +828,13 @@ private struct LockMenu: View {
     private var statusDetail: String {
         switch model.state {
         case .idle:
-            "Blocks keyboard, mouse, and trackpad input"
+            model.blockMode.idleDetail
         case .arming:
             "Input will lock after the countdown"
         case .locked:
             "Your call, audio, and video keep running"
         case .restored:
-            "Keyboard, mouse, and trackpad are active"
+            model.lockedBlockMode.restoredDetail
         case .error:
             "Could not start"
         }
