@@ -16,6 +16,7 @@ final class AppPreferences {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let applyDockVisibility: @MainActor (Bool) -> Void
     @ObservationIgnored private let applyUpdatePreferences: @MainActor (Bool, Bool) -> Void
+    @ObservationIgnored private let launchAtLoginManager: any LaunchAtLoginManaging
 
     var showInDock: Bool {
         didSet {
@@ -25,6 +26,8 @@ final class AppPreferences {
         }
     }
 
+    private(set) var launchAtLogin: Bool
+    private(set) var launchAtLoginError: String?
     private(set) var automaticallyChecksForUpdates: Bool
     private(set) var automaticallyDownloadsUpdates: Bool
     private var updatePreferenceWasChosen: Bool
@@ -37,12 +40,15 @@ final class AppPreferences {
     init(
         defaults: UserDefaults = .standard,
         applyDockVisibility: @escaping @MainActor (Bool) -> Void = AppPreferences.applyDockVisibility,
-        applyUpdatePreferences: @escaping @MainActor (Bool, Bool) -> Void = { _, _ in }
+        applyUpdatePreferences: @escaping @MainActor (Bool, Bool) -> Void = { _, _ in },
+        launchAtLoginManager: any LaunchAtLoginManaging = SystemLaunchAtLoginManager()
     ) {
         self.defaults = defaults
         self.applyDockVisibility = applyDockVisibility
         self.applyUpdatePreferences = applyUpdatePreferences
+        self.launchAtLoginManager = launchAtLoginManager
         showInDock = defaults.bool(forKey: DefaultsKey.showInDock)
+        launchAtLogin = launchAtLoginManager.isEnabled
         updatePreferenceWasChosen = defaults.bool(forKey: DefaultsKey.updatePreferenceWasChosen)
         hasLaunchedBefore = defaults.bool(forKey: DefaultsKey.hasLaunchedBefore)
         let checksEnabled = defaults.bool(forKey: DefaultsKey.automaticallyChecksForUpdates)
@@ -52,6 +58,21 @@ final class AppPreferences {
         applyDockVisibility(showInDock)
         applyUpdatePreferences(automaticallyChecksForUpdates, automaticallyDownloadsUpdates)
         defaults.set(true, forKey: DefaultsKey.hasLaunchedBefore)
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        launchAtLoginError = nil
+        do {
+            try launchAtLoginManager.setEnabled(enabled)
+            launchAtLogin = launchAtLoginManager.isEnabled
+        } catch {
+            launchAtLogin = launchAtLoginManager.isEnabled
+            launchAtLoginError = "Move Mac Input Lock to Applications, or enable it in System Settings → General → Login Items."
+        }
+    }
+
+    func refreshLaunchAtLoginStatus() {
+        launchAtLogin = launchAtLoginManager.isEnabled
     }
 
     func enableAutomaticUpdateChecks(downloadAutomatically: Bool) {

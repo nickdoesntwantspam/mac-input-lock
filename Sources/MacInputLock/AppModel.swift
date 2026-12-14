@@ -15,26 +15,59 @@ final class AppModel {
 
     private enum DefaultsKey {
         static let unlockSequence = "unlockSequence"
+        static let blockMode = "blockMode"
+        static let keepScreenAwake = "keepScreenAwake"
+        static let autoUnlockMinutes = "autoUnlockMinutes"
     }
 
-    private let blocker: InputBlocker
-    private let defaults: UserDefaults
-    private let hotKey: GlobalHotKey
-    private var transitionTask: Task<Void, Never>?
+    @ObservationIgnored private let blocker: InputBlocker
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let hotKey: GlobalHotKey
+    @ObservationIgnored private let screenAwake: any ScreenAwakeHolding
+    @ObservationIgnored private var transitionTask: Task<Void, Never>?
+    @ObservationIgnored private var autoUnlockTask: Task<Void, Never>?
+    @ObservationIgnored var onLockReminder: ((InputBlockMode) -> Void)?
 
     var state: State = .idle
     var sequenceText: String
+    var blockMode: InputBlockMode {
+        didSet {
+            guard blockMode != oldValue else { return }
+            defaults.set(blockMode.rawValue, forKey: DefaultsKey.blockMode)
+        }
+    }
+    var keepScreenAwake: Bool {
+        didSet {
+            guard keepScreenAwake != oldValue else { return }
+            defaults.set(keepScreenAwake, forKey: DefaultsKey.keepScreenAwake)
+        }
+    }
+    var autoUnlockDuration: AutoUnlockDuration {
+        didSet {
+            guard autoUnlockDuration != oldValue else { return }
+            defaults.set(autoUnlockDuration.rawValue, forKey: DefaultsKey.autoUnlockMinutes)
+        }
+    }
+
+    private(set) var lockedBlockMode: InputBlockMode = .allInput
+    private(set) var autoUnlockDeadline: Date?
     private(set) var errorNeedsAccessibility = false
 
     init(
         blocker: InputBlocker = InputBlocker(),
         defaults: UserDefaults = .standard,
-        hotKey: GlobalHotKey = GlobalHotKey()
+        hotKey: GlobalHotKey = GlobalHotKey(),
+        screenAwake: any ScreenAwakeHolding = ScreenAwakeAssertion()
     ) {
         self.blocker = blocker
         self.defaults = defaults
         self.hotKey = hotKey
+        self.screenAwake = screenAwake
         sequenceText = defaults.string(forKey: DefaultsKey.unlockSequence) ?? UnlockSequence.defaultValue
+        blockMode = defaults.string(forKey: DefaultsKey.blockMode)
+            .flatMap(InputBlockMode.init(rawValue:)) ?? .allInput
+        keepScreenAwake = defaults.bool(forKey: DefaultsKey.keepScreenAwake)
+        autoUnlockDuration = AutoUnlockDuration(rawValue: defaults.integer(forKey: DefaultsKey.autoUnlockMinutes)) ?? .off
         hotKey.onPress = { [weak self] in
             self?.toggleInstantLock()
         }
@@ -60,6 +93,9 @@ final class AppModel {
 
     func start() {
         transitionTask?.cancel()
+        autoUnlockTask?.cancel()
+        autoUnlockTask = nil
+        autoUnlockDeadline = nil
         errorNeedsAccessibility = false
         do {
             let sequence = try preparedSequence()
@@ -86,10 +122,19 @@ final class AppModel {
         state = .idle
     }
 
+    func unlockFromControls() {
+        guard state == .locked else { return }
+        unlock()
+    }
+
     func stop() {
         transitionTask?.cancel()
         transitionTask = nil
+        autoUnlockTask?.cancel()
+        autoUnlockTask = nil
+        autoUnlockDeadline = nil
         blocker.stop()
+        screenAwake.release()
         hotKey.stop()
         errorNeedsAccessibility = false
         state = .idle
@@ -102,6 +147,9 @@ final class AppModel {
         case .idle, .arming, .restored, .error:
             transitionTask?.cancel()
             transitionTask = nil
+            autoUnlockTask?.cancel()
+            autoUnlockTask = nil
+            autoUnlockDeadline = nil
             errorNeedsAccessibility = false
             do {
                 activate(sequence: try preparedSequence(), fromHotKey: true)
@@ -122,21 +170,58 @@ final class AppModel {
     }
 
     private func activate(sequence: UnlockSequence, fromHotKey: Bool) {
+        let activeMode = blockMode
         do {
-            try blocker.start(sequence: sequence, fromHotKey: fromHotKey) { [weak self] in
-                Task { @MainActor in self?.unlock() }
+            try blocker.start(
+                sequence: sequence,
+                mode: activeMode,
+                fromHotKey: fromHotKey,
+                onReminder: { [weak self] in
+                    Task { @MainActor in
+                        guard let self, self.state == .locked else { return }
+                        self.onLockReminder?(activeMode)
+                    }
+                },
+                onUnlock: { [weak self] in
+                    Task { @MainActor in self?.unlock() }
+                }
+            )
+            lockedBlockMode = activeMode
+            if keepScreenAwake {
+                screenAwake.acquire()
+            } else {
+                screenAwake.release()
             }
+            scheduleAutoUnlockIfNeeded()
             errorNeedsAccessibility = false
             state = .locked
         } catch {
+            screenAwake.release()
             setError(error)
+        }
+    }
+
+    private func scheduleAutoUnlockIfNeeded() {
+        autoUnlockTask?.cancel()
+        autoUnlockTask = nil
+        autoUnlockDeadline = nil
+        guard let seconds = autoUnlockDuration.seconds else { return }
+        autoUnlockDeadline = Date().addingTimeInterval(seconds)
+        autoUnlockTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            self?.unlock()
         }
     }
 
     private func unlock() {
         transitionTask?.cancel()
         transitionTask = nil
+        autoUnlockTask?.cancel()
+        autoUnlockTask = nil
+        autoUnlockDeadline = nil
         blocker.stop()
+        screenAwake.release()
         errorNeedsAccessibility = false
         state = .restored
         transitionTask = Task { [weak self] in
