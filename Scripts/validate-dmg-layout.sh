@@ -20,10 +20,11 @@ test -n "$device" && test -n "$mount_dir" || { echo "Could not mount DMG." >&2; 
 test -d "$mount_dir/Mac Input Lock.app"
 test -L "$mount_dir/Applications"
 test -f "$mount_dir/.DS_Store"
-test -f "$mount_dir/Mac Input Lock.app/Contents/Resources/InstallerBackground.png"
+test -f "$mount_dir/.background/InstallerBackground.png"
 
 unexpected=$(find "$mount_dir" -mindepth 1 -maxdepth 1 \
     ! -name '.DS_Store' \
+    ! -name '.background' \
     ! -name 'Applications' \
     ! -name 'Mac Input Lock.app' \
     -print)

@@ -30,8 +30,10 @@ trap cleanup EXIT INT TERM
 test -d "$app_dir" || { echo "Build the app before creating the DMG." >&2; exit 1; }
 ditto "$app_dir" "$stage_dir/Mac Input Lock.app"
 ln -s /Applications "$stage_dir/Applications"
-test -f "$stage_dir/Mac Input Lock.app/Contents/Resources/InstallerBackground.png" || {
-    echo "App bundle is missing InstallerBackground.png; rebuild the app." >&2
+mkdir -p "$stage_dir/.background"
+swift "$project_dir/Scripts/create-dmg-background.swift" "$stage_dir/.background/InstallerBackground.png"
+test -f "$stage_dir/.background/InstallerBackground.png" || {
+    echo "Could not generate InstallerBackground.png for the DMG." >&2
     exit 1
 }
 xattr -cr "$stage_dir"
@@ -57,7 +59,7 @@ tell application "Finder"
         set arrangement of theViewOptions to not arranged
         set icon size of theViewOptions to 112
         set text size of theViewOptions to 14
-        set backgroundFile to POSIX file "$mount_dir/Mac Input Lock.app/Contents/Resources/InstallerBackground.png" as alias
+        set backgroundFile to POSIX file "$mount_dir/.background/InstallerBackground.png" as alias
         set background picture of theViewOptions to backgroundFile
         set position of item "Mac Input Lock.app" of container window to {175, 225}
         set position of item "Applications" of container window to {485, 225}
